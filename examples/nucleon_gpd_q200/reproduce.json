@@ -102,7 +102,7 @@
             "start": -1.5,
             "stop": 1.5
           },
-          "mu_lattice": 0.95276,
+          "lattice_spacing_fm": 0.094,
           "mu_r_lattice": 1.95145938007,
           "pz_r_lattice": 1.0471975512,
           "alpha_s": 0.4044,
