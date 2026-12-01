@@ -1,0 +1,123 @@
+{
+  "metadata": {
+    "run_id": "nucleon_gpd_q200_reproduce",
+    "root_directory": "../..",
+    "artifacts_directory": "runs/nucleon_gpd_q200_reproduce/artifacts",
+    "random_seed": 2026,
+    "workers": 4,
+    "target_observable": "gpd",
+    "parton": "quark",
+    "resample_mode": "bootstrap",
+    "samples": 100,
+    "bin_size": 1,
+    "sample_error_mode": "covariance",
+    "parameter_recommendation_retries": 0
+  },
+  "stages": {
+    "gpd_decomposition": {
+      "jobs": [
+        {
+          "id": "q200_stout5",
+          "tsep": 10,
+          "lattice_spacing_fm": 0.093,
+          "spatial_extent": 32,
+          "nucleon_mass_lattice": 0.5,
+          "stout": 5,
+          "flavors": [
+            "u-d"
+          ],
+          "i_phase_correction": true,
+          "amplitude_phase": false,
+          "he_definition": "lorentz_invariant",
+          "compare_reference": true,
+          "reference_key": "bare/P3_Q2_{gpd}_{flavor}",
+          "reference_imag_sign": 1,
+          "tau_cut": 3,
+          "inputs": {
+            "data": {
+              "file": "../data/Q200_unpol.hdf5"
+            },
+            "reference": {
+              "file": "../data/Q200_reference.hdf5"
+            }
+          }
+        }
+      ]
+    },
+    "renormalization": {
+      "jobs": [
+        {
+          "id": "q200_stout5_ri",
+          "strategy": "ri_mom",
+          "normalization": false,
+          "conjugate": true,
+          "inputs": {
+            "target": "q200_stout5",
+            "z_factor": {
+              "file": "../data/cA211b.30.32_stout5_g0_Z_scale5444_RI_pslash_quadratic_fit_sub0_csw1.dat"
+            }
+          }
+        }
+      ]
+    },
+    "backus_gilbert": {
+      "jobs": [
+        {
+          "id": "q200_stout5_bg",
+          "pz": 3,
+          "spatial_extent": 32,
+          "x_min": -1.5,
+          "x_max": 1.5,
+          "x_count": 300,
+          "zmax_min": 7,
+          "xc_bg_candidates": [
+            1.505,
+            2.0,
+            3.0
+          ],
+          "input_imag_sign": 1,
+          "compare_reference": true,
+          "reference_group": "quasi",
+          "reference_zmax": 9,
+          "zmax": 9,
+          "xc_bg": 1.505,
+          "rho": 0.001,
+          "inputs": {
+            "data": "q200_stout5_ri",
+            "reference": {
+              "file": "../data/Q200_reference.hdf5"
+            }
+          }
+        }
+      ]
+    },
+    "matching": {
+      "jobs": [
+        {
+          "id": "q200_stout5_match",
+          "method": "ri_mom",
+          "order": "nlo",
+          "mu": 2.0,
+          "lc_x_ls": {
+            "start": -1.5,
+            "stop": 1.5
+          },
+          "lattice_spacing_fm": 0.093,
+          "mu_r_lattice": 1.95145938007,
+          "pz_r_lattice": 1.0471975512,
+          "alpha_s": 0.4044,
+          "inversion": "first_order",
+          "compare_reference": true,
+          "reference_group": "lightcone",
+          "reference_zmax": 9,
+          "inputs": {
+            "quasi": "q200_stout5_bg",
+            "reference": {
+              "file": "../data/Q200_reference.hdf5"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

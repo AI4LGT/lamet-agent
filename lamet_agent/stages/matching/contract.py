@@ -282,8 +282,66 @@ def check_tmd(context: CheckContext):
     return None
 
 
+PARAM_RULES += (
+    Recommends("", "method", default="kernel",
+               physics="kernel uses the framework's filename-selected kernels; ri_mom uses RI/MOM matrix matching "
+               "(RM_match.py) with an explicit matching matrix."),
+    Value("method", Literal["kernel", "ri_mom"], physics="Selects the matching implementation."),
+    Provides("", "ri_mom", "method",
+             physics="RI/MOM matrix matching: q~ = (I + C) q on a uniform x grid without x = 0."),
+    Depends("ri_mom", "alpha_s", physics="Strong coupling used in the one-loop kernel (RM_match.py: 0.4044)."),
+    Value("ri_mom.alpha_s", (int, float), physics="Finite positive coupling.", validator=_positive),
+    Depends("ri_mom", "lattice_spacing_fm",
+            physics="Lattice spacing converting the matching scale mu (GeV) to lattice units, mu a / (hbar c); "
+            "mu and its systematic variations therefore enter the RI/MOM kernel."),
+    Value("ri_mom.lattice_spacing_fm", (int, float), physics="Finite positive spacing in fm.", validator=_positive),
+    Depends("ri_mom", "mu_r_lattice", physics="RI/MOM scale mu_R in lattice units (RM_match.py: 1.95145938007)."),
+    Value("ri_mom.mu_r_lattice", (int, float), physics="Finite positive scale.", validator=_positive),
+    Depends("ri_mom", "pz_r_lattice", physics="RI/MOM momentum p_R^z in lattice units (RM_match.py: pi/3)."),
+    Value("ri_mom.pz_r_lattice", (int, float), physics="Finite positive momentum.", validator=_positive),
+    Recommends("ri_mom", "pz_lattice", default=None,
+               physics="Hadron momentum Pz in lattice units; by default taken from the quasi input attributes."),
+    Value("ri_mom.pz_lattice", (int, float), physics="Finite positive momentum.", validator=_positive),
+    Recommends("ri_mom", "inversion", default="inverse",
+               physics="inverse solves q~ = (I + C) q for q; first_order uses q = (I - C) q~."),
+    Value("ri_mom.inversion", Literal["inverse", "first_order"], physics="How the matching matrix is applied."),
+)
+
+PARAM_RULES += (
+    Recommends("ri_mom", "compare_reference", default=False,
+               physics="Match the backus_gilbert reconstruction made with its reference_choice and compare it with "
+               "the reference light-cone distribution (input 'reference')."),
+    Value("ri_mom.compare_reference", bool, physics="Switch for the light-cone comparison."),
+    Recommends("ri_mom", "reference_group", default="lightcone",
+               physics="Group of the reference file holding <gpd>/zmax<n>/{x, value, error} (build_reference.py)."),
+    Value("ri_mom.reference_group", str, physics="HDF5 group name; empty for the file root."),
+)
+INPUT_RULES += (
+    Recommends("", "reference", default=None, physics="Optional reference light-cone distributions (HDF5)."),
+    Value("reference", (str, dict), physics="External-file object of the reference results."),
+    Source("reference", physics="An external HDF5 file.", allow_job=False),
+)
+
+PARAM_RULES += (
+    Recommends("ri_mom", "reference_zmax", default=9,
+               physics="Which reference light-cone curve the result is compared with: <group>/<gpd>/zmax<n>; 9 is "
+               "the published choice of arXiv:2209.05373."),
+    Value("ri_mom.reference_zmax", int, physics="Positive integer z/a present in the reference file.",
+          validator=_positive),
+)
+
 JOB_RULES = stage_job_rules(PARAM_RULES, INPUT_RULES, TMD_INPUT_RULES)
-CHECKS = (check_x_output, check_tmd)
+def check_ri_mom_order(context: CheckContext):
+    """RI/MOM matrix matching implements the one-loop kernel only."""
+    if context.params.get("method") != "ri_mom":
+        return None
+    if context.params.get("order") != "nlo" or context.params.get("resummation", ""):
+        return Issue("order", "RI/MOM matrix matching implements order='nlo' with empty resummation only",
+                     "The RI'/MOM kernel of ri_mom.py is the one-loop kernel; other orders would silently reuse it.")
+    return None
+
+
+CHECKS = (check_x_output, check_tmd, check_ri_mom_order)
 
 
 def check_systematics(context: CheckContext) -> Issue | None:

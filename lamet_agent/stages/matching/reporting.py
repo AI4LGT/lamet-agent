@@ -305,11 +305,17 @@ def _collinear_report_lines(*, records: tuple[StageReportRecord, ...], artifact_
 
 
 def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_directory: Path) -> Path:
-    tmd = tuple(record for record in records if record.params.get("observable") in {"tmdwf", "tmdpdf"})
-    collinear = tuple(record for record in records if record not in tmd)
+    ri_mom = tuple(record for record in records if record.params.get("method") == "ri_mom")
+    tmd = tuple(record for record in records
+                if record.params.get("observable") in {"tmdwf", "tmdpdf"} and record not in ri_mom)
+    collinear = tuple(record for record in records if record not in tmd and record not in ri_mom)
     lines = _collinear_report_lines(records=collinear, artifact_directory=artifact_directory) if collinear else []
     if tmd:
         from lamet_agent.stages.matching.tmd import report_lines
 
         lines.extend(["", *report_lines(tmd, artifact_directory)])
+    if ri_mom:
+        from lamet_agent.stages.matching.ri_mom import report_lines as ri_mom_report_lines
+
+        lines.extend(["", *ri_mom_report_lines(ri_mom, artifact_directory)])
     return write_report(artifact_directory, lines)
