@@ -92,16 +92,3 @@ H_F = form_factor_kernel(x[:, None], x[None, :], momentum_gev=2.58,
 Tests compare independent implicit-beta quadrature, the complete published
 two-loop expansion, RG scale variation, product normalization, broadcasting,
 symmetries, zero coupling, pole rejection and the explicit scale floor.
-
-## Historical DIS validation
-
-`examples/validate_dis_nnnll.py` uses the production hard-evolution function
-inside the DIS formula (63). Twenty-four vector vertices from Figs. 5 and 6
-cover NLL, NNLL, and NNNLL at Q=5 and 30 GeV. The test tolerance is 0.005%
-relative, reflecting PDF-coordinate precision, not theoretical uncertainty.
-The benchmark uses fixed nf=5, the historical Pade cusp, a four-loop
-inverse-log coupling, and alpha_s(MZ)=0.1187 inferred from the fixed-order
-curves. It consistently expands the gamma-function and matching factors as
-well. These historical inputs are not defaults for the TMD API. Reproducing
-the curves validates the common hard evolution; it does not validate an
-NNNLL DIS jet as a TMD matching coefficient.

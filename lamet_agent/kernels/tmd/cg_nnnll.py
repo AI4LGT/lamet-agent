@@ -136,8 +136,6 @@ def _evolution_orders(a0, a1, beta, cusp, noncusp):
     Expand the inverse beta function before integration, as in
     hep-ph/0607228 (93),(94). E0 contains the 1/a and constant terms;
     E1 and E2 are the O(a) and O(a^2) contributions, not cumulative sums.
-    Arrays are arguments so the historical nf=5 benchmark can use this
-    same implementation without changing the production nf=3 constants.
     """
     if a0 == a1:
         return np.zeros(3)
