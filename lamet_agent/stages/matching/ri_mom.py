@@ -19,6 +19,7 @@ from lamet_agent.data import EnsembleData, sample_sdev
 from lamet_agent.stages._reporting import artifact_rows, describe_grid, figure_lines, format_value
 
 CF = 4 / 3
+HBAR_C_GEV_FM = 0.1973269631
 
 
 # ----------------------------------------------------------------------------
@@ -205,7 +206,9 @@ def run(context: ToolContext) -> None:
     check_grid(x_list)
     pz = float(params["pz_lattice"]) if "pz_lattice" in params else (
         int(quasi.attrs["pz_units_of_2pi_over_L"]) * 2 * np.pi / int(quasi.attrs["spatial_extent"]))
-    mu, muR, pzR, alphas = (float(params[key]) for key in ("mu_lattice", "mu_r_lattice", "pz_r_lattice", "alpha_s"))
+    # The MS-bar scale follows the job's physical scale (and its systematic variations).
+    mu = float(params["mu"]) * float(params["lattice_spacing_fm"]) / HBAR_C_GEV_FM
+    muR, pzR, alphas = (float(params[key]) for key in ("mu_r_lattice", "pz_r_lattice", "alpha_s"))
     matrix = matching_matrix(x_list, pz, mu, pzR=pzR, muR=muR, alphas=alphas)
     inversion = str(params.get("inversion", "inverse"))
 
@@ -217,7 +220,7 @@ def run(context: ToolContext) -> None:
     attrs = dict(quasi.attrs) | {
         "matching": "RI/MOM matrix matching (RM_match.py), q~ = (I + C) q", "inversion": inversion,
         "mu_lattice": mu, "mu_r_lattice": muR, "pz_r_lattice": pzR, "pz_lattice": pz, "alpha_s": alphas,
-        "mu_gev": float(params["mu"]),
+        "mu_gev": float(params["mu"]), "lattice_spacing_fm": float(params["lattice_spacing_fm"]),
     }
     output = EnsembleData(quasi.ensemble, quasi.resample, list(matched), list(quasi.dims), coords, attrs)
     directory = context.artifact_directory
@@ -258,7 +261,8 @@ def run(context: ToolContext) -> None:
         plots += [f"plots/{name}" for name in compare_plots]
     context.finish(output, {
         "stage_id": context.stage_id, "job_id": context.job_id, "result": "lightcone_distribution",
-        "decisions": {"method": "ri_mom", "inversion": inversion, "mu_lattice": mu, "mu_r_lattice": muR,
+        "decisions": {"method": "ri_mom", "inversion": inversion, "mu_gev": float(params["mu"]),
+                      "lattice_spacing_fm": float(params["lattice_spacing_fm"]), "mu_lattice": mu, "mu_r_lattice": muR,
                       "pz_r_lattice": pzR, "pz_lattice": pz, "alpha_s": alphas},
         "diagnostics": {"x_count": int(x_list.size), "x_range": [float(x_list[0]), float(x_list[-1])],
                         "integrals": summary_values, "reference_comparison": comparison},

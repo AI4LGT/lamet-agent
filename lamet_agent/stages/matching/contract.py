@@ -291,8 +291,10 @@ PARAM_RULES += (
              physics="RI/MOM matrix matching: q~ = (I + C) q on a uniform x grid without x = 0."),
     Depends("ri_mom", "alpha_s", physics="Strong coupling used in the one-loop kernel (RM_match.py: 0.4044)."),
     Value("ri_mom.alpha_s", (int, float), physics="Finite positive coupling.", validator=_positive),
-    Depends("ri_mom", "mu_lattice", physics="MS-bar scale in lattice units (RM_match.py: 0.95276, i.e. 2 GeV)."),
-    Value("ri_mom.mu_lattice", (int, float), physics="Finite positive scale.", validator=_positive),
+    Depends("ri_mom", "lattice_spacing_fm",
+            physics="Lattice spacing converting the matching scale mu (GeV) to lattice units, mu a / (hbar c); "
+            "mu and its systematic variations therefore enter the RI/MOM kernel."),
+    Value("ri_mom.lattice_spacing_fm", (int, float), physics="Finite positive spacing in fm.", validator=_positive),
     Depends("ri_mom", "mu_r_lattice", physics="RI/MOM scale mu_R in lattice units (RM_match.py: 1.95145938007)."),
     Value("ri_mom.mu_r_lattice", (int, float), physics="Finite positive scale.", validator=_positive),
     Depends("ri_mom", "pz_r_lattice", physics="RI/MOM momentum p_R^z in lattice units (RM_match.py: pi/3)."),
@@ -329,7 +331,17 @@ PARAM_RULES += (
 )
 
 JOB_RULES = stage_job_rules(PARAM_RULES, INPUT_RULES, TMD_INPUT_RULES)
-CHECKS = (check_x_output, check_tmd)
+def check_ri_mom_order(context: CheckContext):
+    """RI/MOM matrix matching implements the one-loop kernel only."""
+    if context.params.get("method") != "ri_mom":
+        return None
+    if context.params.get("order") != "nlo" or context.params.get("resummation", ""):
+        return Issue("order", "RI/MOM matrix matching implements order='nlo' with empty resummation only",
+                     "The RI'/MOM kernel of ri_mom.py is the one-loop kernel; other orders would silently reuse it.")
+    return None
+
+
+CHECKS = (check_x_output, check_tmd, check_ri_mom_order)
 
 
 def check_systematics(context: CheckContext) -> Issue | None:
