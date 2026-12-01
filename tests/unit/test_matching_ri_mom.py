@@ -18,7 +18,8 @@ from lamet_agent.stages.matching import ri_mom
 from test_backus_gilbert import _chain
 from test_gpd_decomposition import _Scripted
 
-RI_MOM = {"mu_lattice": 0.95276, "mu_r_lattice": 1.95145938007, "pz_r_lattice": 1.0471975512, "alpha_s": 0.4044}
+RI_MOM = {"lattice_spacing_fm": 0.094, "mu_r_lattice": 1.95145938007, "pz_r_lattice": 1.0471975512, "alpha_s": 0.4044}
+MU_LATTICE = 2.0 * 0.094 / ri_mom.HBAR_C_GEV_FM  # mu = 2 GeV
 
 
 def _four_stage(tmp_path: Path, matching_job: dict) -> Path:
@@ -44,7 +45,7 @@ def test_four_stage_chain_matches_by_matrix_inversion(tmp_path: Path) -> None:
     matched = EnsembleData.from_netcdf(match_dir / "output.nc")
     x = np.asarray(quasi.coords["x"], dtype=float)
     pz = 3 * 2 * np.pi / 32
-    matrix = ri_mom.matching_matrix(x, pz, RI_MOM["mu_lattice"], pzR=RI_MOM["pz_r_lattice"],
+    matrix = ri_mom.matching_matrix(x, pz, MU_LATTICE, pzR=RI_MOM["pz_r_lattice"],
                                     muR=RI_MOM["mu_r_lattice"], alphas=RI_MOM["alpha_s"])
     q = np.asarray(quasi.values)[0, 0, 0]  # sample 0, H, u-d
     np.testing.assert_allclose(matrix @ np.asarray(matched.values)[0, 0, 0], q, rtol=1e-10, atol=1e-12)
@@ -105,3 +106,27 @@ def test_lightcone_comparison_with_the_reference(tmp_path: Path) -> None:
     match_dir = next(runs.glob("*_matching/q200_match"))
     assert (match_dir / "plots" / "H_lightcone_compare.png").is_file()
     assert (match_dir / "reference_comparison.json").is_file()
+
+
+def test_matching_scale_follows_mu(tmp_path: Path) -> None:
+    """Changing the physical scale changes the RI/MOM kernel (scale variations are not empty)."""
+    matrices = {}
+    for mu in (2.0, 4.0):
+        run = tmp_path / f"mu{mu}"
+        run.mkdir()
+        path = _four_stage(run, {"mu": mu})
+        document = json.loads(path.read_text(encoding="utf-8"))
+        document["metadata"]["root_directory"] = str(run)
+        path.write_text(json.dumps(document), encoding="utf-8")
+        create_session(_Scripted([])).run_manifest(load_manifest(path))
+        match_dir = next((run / "runs").glob("*_matching/q200_match"))
+        matrices[mu] = np.load(match_dir / "matching_matrix.npy")
+        summary = json.loads((match_dir / "summary.json").read_text(encoding="utf-8"))
+        assert summary["decisions"]["mu_lattice"] == pytest.approx(mu * 0.094 / ri_mom.HBAR_C_GEV_FM)
+    assert not np.allclose(matrices[2.0], matrices[4.0])
+
+
+@pytest.mark.parametrize("settings", [{"order": "nnlo"}, {"order": "nll"}, {"resummation": "rgr"}])
+def test_unsupported_order_is_rejected(tmp_path: Path, settings: dict) -> None:
+    issues = load_manifest(_four_stage(tmp_path, settings)).validate()
+    assert any(issue.path.endswith("order") for issue in issues)
