@@ -44,7 +44,7 @@ _SAFE_TOOL = re.compile(r"^[a-z][a-z0-9_]*$")
 _WORKFLOW_STAGES = frozenset(
     {
         "correlator_analysis", "renormalization", "fourier_transform",
-        "matching", "extrapolation", "soft_analysis",
+        "matching", "extrapolation", "soft_analysis","gpd_decomposition", "backus_gilbert",
     }
 )
 
