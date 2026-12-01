@@ -112,10 +112,17 @@ def _nonnegative_finite(value: int | float) -> bool:
 # fmt: off
 PARAM_RULES = (
     Depends("", "strategy", physics="Renormalization factors are either supplied through an external denominator or extracted by fitting reference matrix elements in the self-renormalization workflow."),
-    Value("strategy", Literal["external_denominator", "self_renormalization", "tmd_ratio"], physics="Selects external factors, self-renormalization, or the Coulomb-gauge TMD ratio prescription."),
+    Value("strategy", Literal["external_denominator", "self_renormalization", "tmd_ratio", "ri_mom"], physics="Selects external factors, self-renormalization, the Coulomb-gauge TMD ratio prescription, or RI/MOM multiplication by an external Z(z) table."),
     Provides("", "external_denominator", "strategy", physics="External-denominator jobs apply a renormalization factor determined outside this workflow to the target matrix element."),
     Provides("", "self_renormalization", "strategy", physics="Self-renormalization jobs extract a reusable factor from reference matrix elements and apply it to target matrix elements."),
     Provides("", "tmd_ratio", "strategy", physics="TMD ratios retain the common local-current and zero-momentum reference uncertainties."),
+    Provides("", "ri_mom", "strategy", physics="RI/MOM jobs multiply the bare matrix element by an externally computed, z-dependent complex factor Z(z), sample by sample (reference renormal.py)."),
+    Recommends("ri_mom", "type", physics="RI/MOM factors are computed outside this workflow and only applied here.", default="apply"),
+    Value("ri_mom.type", Literal["apply"], physics="RI/MOM jobs do not fit renormalization factors."),
+    Recommends("ri_mom", "conjugate", physics="renormal.py forms conj(X_bare) * Z, undoing the phase.py convention of the bare H and E; false multiplies without conjugation.", default=True),
+    Value("ri_mom.conjugate", bool, physics="Whether the bare target is complex-conjugated before multiplication by Z(z)."),
+    Recommends("ri_mom", "scheme", physics="The external Z(z) table defines the RI/MOM-type scheme.", default="ri_mom"),
+    Value("ri_mom.scheme", Literal["ri_mom"], physics="RI/MOM jobs use the scheme of the supplied Z(z) table."),
     Depends("tmd_ratio", "operation", physics="normalize_wf divides a wavefunction by its local matrix element; reference forms the zero-momentum transverse reference; apply divides by that reference."),
     Value("tmd_ratio.operation", Literal["normalize_wf", "reference", "apply"], physics="The three operations implement the explicit TMD ratio chain."),
     Recommends("tmd_ratio", "projection", physics="Preserve both components unless the authored prescription projects the normalized ratio onto its real part.", default="preserve"),
@@ -174,6 +181,11 @@ PARAM_RULES = (
 INPUT_RULES = ()
 
 JOB_CONDITIONAL_RULES = (
+    Depends("ri_mom", "inputs", physics="RI/MOM renormalization combines one bare target with one external Z(z) table."),
+    Depends("ri_mom.inputs", "target", physics="The bare matrix element, with z in lattice units."),
+    Source("ri_mom.inputs.target", physics="The target is an earlier job or NetCDF artifact."),
+    Depends("ri_mom.inputs", "z_factor", physics="Text table with columns (scale, z/a, Re Z, Im Z, dRe Z, dIm Z), rows z/a = 0, 1, 2, ..."),
+    Source("ri_mom.inputs.z_factor", physics="The Z(z) table is an external text file.", allow_job=False),
     Depends("tmd_ratio", "inputs", physics="TMD normalization consumes explicit sample-bearing sources."),
     Depends("tmd_ratio.inputs", "target", physics="The matrix element being normalized is explicit."),
     Source("tmd_ratio.inputs.target", physics="The target is an earlier job or NetCDF artifact."),
@@ -220,6 +232,8 @@ def check_path(context: CheckContext) -> Issue | None:
     job_type = params.get("type")
     if strategy == "tmd_ratio" and params.get("normalization"):
         return Issue("normalization", "must be false for explicit TMD local-current normalization", physics)
+    if strategy == "ri_mom" and params.get("normalization"):
+        return Issue("normalization", "must be false: RI/MOM multiplies by Z(z) without origin normalization", physics)
     if job_type == "fit" and strategy != "self_renormalization":
         return Issue("type", "fit is available only for self_renormalization", physics)
     if job_type == "fit" and "d" not in params:
@@ -261,6 +275,9 @@ def check_inputs(context: CheckContext) -> Issue | None:
     scheme = params.get("scheme")
     job_type = params.get("type")
     expected = (
+        {"target", "z_factor"}
+        if strategy == "ri_mom"
+        else
         {"target", "denominator" if params.get("operation") == "apply" else "local"}
         if strategy == "tmd_ratio"
         else

@@ -114,7 +114,7 @@ coordinate coverage are inherited from the fitted factor.
 """.strip()
 
 
-_SCHEME_LABELS = {"ratio": "ratio", "hybrid": "hybrid", "msbar": "MSbar"}
+_SCHEME_LABELS = {"ratio": "ratio", "hybrid": "hybrid", "msbar": "MSbar", "ri_mom": "RI/MOM"}
 _POLICY_LABELS = {
     "strict": "require full target/factor overlap",
     "intersection": "keep only the common z range",
@@ -140,6 +140,14 @@ def _method_text(records: tuple[StageReportRecord, ...]) -> list[str]:
                 "normalized by its bT=0 value. Reference application divides each replica by this "
                 "sample-bearing scalar. Shared bootstrap groups retain their correlations across all jobs; "
                 "independent groups use separate random streams within one common replica frame."
+            )
+        elif strategy == "ri_mom":
+            title = "RI/MOM renormalization with an external Z(z) table"
+            formula = (
+                "Each replica of the bare matrix element is multiplied by the complex, z-dependent factor Z(z) "
+                "read from the supplied table, X_R(z) = conj(X_bare(z)) Z(z) (or X_bare(z) Z(z) when "
+                "conjugate is false), on the z range common to the target and the table. The uncertainties of "
+                "Z(z) are not propagated."
             )
         elif strategy == "self_renormalization":
             title = f"Self-renormalization ({scheme_label} prescription)"
