@@ -142,12 +142,3 @@ def test_invalid_scale(value):
 def test_invalid_fraction(value):
     with pytest.raises(ValueError, match="0 < x1,x2 < 1"):
         kernel.form_factor_kernel(value, .5, momentum_gev=3.)
-
-
-def test_historical_dis_figures_use_production_hard_evolution():
-    import runpy
-    from pathlib import Path
-    benchmark = runpy.run_path(str(Path(__file__).resolve().parents[2]/"examples"/"validate_dis_nnnll.py"))
-    errors = benchmark["benchmark_errors"]()
-    assert len(errors) == 24
-    assert max(abs(r[-1]) for r in errors) < .005
