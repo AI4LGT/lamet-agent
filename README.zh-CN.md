@@ -54,13 +54,15 @@ lamet-agent run examples/pion_pdf_cg_manifest.json \
 
 ### Manifest 示例
 
-| Manifest                                     | 工作流                                                         | 数据参考                                                                                     |
+| Manifest 或 recipe                           | 工作流                                                         | 数据参考                                                                                     |
 | -------------------------------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | `examples/pion_pdf_cg_manifest.json`         | Coulomb-gauge pion PDF，使用最小二乘关联函数分析。              | [data_pion_pdf_cg.zip](https://pan.baidu.com/s/1I31_YJMbrkmShYgDRsXGtw?pwd=AI4L)[^1]         |
 | `examples/pion_pdf_cg_lanczos_manifest.json` | Coulomb-gauge pion PDF，使用 nested-bootstrap Lanczos 分析。    | [data_pion_pdf_cg.zip](https://pan.baidu.com/s/1I31_YJMbrkmShYgDRsXGtw?pwd=AI4L)[^1]         |
 | `examples/pion_pdf_gi_manifest.json`         | Gauge-invariant pion PDF。                                     | [data_pion_pdf_gi.zip](https://pan.baidu.com/s/1I31_YJMbrkmShYgDRsXGtw?pwd=AI4L)[^1]         |
 | `examples/pion_da_gi_manifest.json`          | Gauge-invariant pion DA，包含系统学变体。                       | [data_pion_da_gi.zip](https://pan.baidu.com/s/1I31_YJMbrkmShYgDRsXGtw?pwd=AI4L)[^2]          |
 | `examples/kaon_da_gi_manifest.json`          | Gauge-invariant kaon DA，包含系统学变体。                       | [data_kaon_da_gi.zip](https://pan.baidu.com/s/1I31_YJMbrkmShYgDRsXGtw?pwd=AI4L)[^2]          |
+| `examples/c32p23_native_p4_p1_2_b1.json`     | C32P23 bootstrap TMDWF：关联函数、重整化和 Fourier stages。     | 外部 C32P23 数据；见 `notes/cs_kernel_gi.md`。 |
+| `examples/cs_kernel.json`                    | 使用 native pipeline 和 pairwise soft analysis 的 C32P23 GI CSK recipe。 | 外部 C32P23 bootstrap HDF5。 |
 
 这些 zip 都在[百度网盘](https://pan.baidu.com/s/1I31_YJMbrkmShYgDRsXGtw?pwd=AI4L)的 `data_lamet_agent.zip` 里。请选择与该 manifest 所使用的 `data_*` 目录相匹配的 zip 文件（`data_pion_pdf_cg`、`data_pion_pdf_gi`、`data_pion_da_gi`、`data_kaon_da_gi`）。
 
