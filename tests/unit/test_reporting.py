@@ -739,6 +739,43 @@ def test_renormalization_stage_report_contains_scheme_formula(tmp_path: Path) ->
     assert "| job | artifact |" not in text
 
 
+def test_renormalization_report_combines_wilson_and_residual_zo_sections(tmp_path: Path) -> None:
+    from lamet_agent.stages.renormalization.reporting import write_stage_report
+
+    stage = tmp_path / "02_renormalization"
+    output = EnsembleData(_TEST_ENSEMBLE, "bootstrap", [[1.0], [1.1]], ["z"], {"z": [0.1]})
+    wilson = _record(
+        stage,
+        "wilson_fit",
+        params={"strategy": "wilson_loop", "type": "fit"},
+        output=output,
+        summary={"diagnostics": {"Q": 0.7, "configuration_count": 100}, "artifacts": []},
+    )
+    zo = _record(
+        stage,
+        "zo_fit",
+        params={"strategy": "tmd_zo", "type": "fit"},
+        output=output,
+        summary={
+            "diagnostics": {
+                "scale_factors": [1.0],
+                "Z_O": [1.02],
+                "statistical_errors": [0.01],
+                "scale_envelope": 0.02,
+                "points_fm": [[0.0, 0.16], [0.08, 0.24]],
+                "window_diagnostic": {"automatic_plateau_validation": False},
+                "settings": {"mu": 2.0},
+            },
+            "artifacts": [],
+        },
+    )
+    text = write_stage_report(records=(wilson, zo), artifact_directory=stage).read_text(encoding="utf-8")
+
+    assert "## Wilson-loop prescription" in text
+    assert "## Residual TMD Z_O" in text
+    assert "wilson_fit" in text and "zo_fit" in text
+
+
 def test_renormalization_report_uses_physical_labels_and_fit_figures(tmp_path: Path) -> None:
     from lamet_agent.stages.renormalization.reporting import write_stage_report
 
