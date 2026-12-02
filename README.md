@@ -655,3 +655,11 @@ Extract and apply a single-spacing residual `Z_O` after Wilson-loop division wit
 `strategy="tmd_zo"`. See [the TMD Z_O guide](docs/tmd-zo-extraction.md) for the
 NLO and notebook NNLO boundary coefficients, order-matched NLL/NNLL RGR evolution,
 normalization contract, correlated averaging and scale variations.
+
+## Single-spacing collinear renormalization
+
+The renormalization stage supports `strategy: "single_spacing_self_renormalization"`
+for gauge-invariant gamma-t quark PDFs and GPDs, following arXiv:2312.10829.
+Fit a zero-momentum PDF reference at one lattice spacing, then apply the
+sample-bearing mass subtraction in the hybrid-ratio scheme. See
+[the prescription, inputs, and manifest example](docs/single-spacing-self-renormalization.md).
