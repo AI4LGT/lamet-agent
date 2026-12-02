@@ -16,6 +16,7 @@ from lamet_agent.stages.fourier_transform.physics import (
     bind_sample_error_mode,
     complete_signed_z,
     load_data,
+    prepare_tmdwf_projection,
 )
 
 
@@ -51,7 +52,14 @@ def derive_conventions(attrs: Mapping[str, object], *, target_observable: str, s
         raise ValueError("the migrated Fourier examples require parton='quark' provenance")
     if gfix not in {"GI", "CG"}:
         raise ValueError("Fourier input must carry GI or CG gfix provenance")
-    if target == "da":
+    if target in {"da", "tmdwf"}:
+        if target == "tmdwf" and (
+            gfix != "GI"
+            or attrs.get("phase_convention") != "endpoint_from_even_midpoint"
+            or attrs.get("renormalization_scheme") != "tmdwf_wilson_loop"
+            or attrs.get("tmdwf_projection") not in {"real", "imag"}
+        ):
+            raise ValueError("GI TMDWF Fourier input requires a Wilson-renormalized midpoint projection")
         if sector != "full":
             raise ValueError("DA Fourier transformation requires sector='full'")
         source_component, output_scale = "both", 1.0
@@ -218,6 +226,8 @@ def prepare(context: ToolContext) -> tuple[Any, float]:
         value = value[0]
     data = bind_sample_error_mode(load_data(value), context.manifest["metadata"])
     target = str(context.manifest["metadata"]["target_observable"]).lower()
+    if target == "tmdwf":
+        data = prepare_tmdwf_projection(data, context.params["tmdwf_projection"], context.params["negative_z"])
     if target in {"pdf", "gpd"}:
         hadron = str(data.attrs.get("hadron", "")).strip().lower()
         if hadron != "pion" and hadron not in _NUCLEON_HADRONS:
