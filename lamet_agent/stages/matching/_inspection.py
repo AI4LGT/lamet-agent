@@ -4,11 +4,62 @@ from __future__ import annotations
 
 import inspect
 import math
+from collections.abc import Mapping
+from typing import Any
 
 from lamet_agent.agent import ToolContext
 from lamet_agent.kernels import load_kernel, load_kernel_document, matching_kernel_id
 from lamet_agent.stages.matching.contract import _kernel_parameter_issues
 from lamet_agent.stages.matching.physics import inspect_callable, load_data, select_output_component
+
+
+def _context_kernel_parameters(data: Any, kernel_id: str, parameters: Mapping[str, Any]) -> dict[str, Any]:
+    """Bind skewness from upstream data while preserving valid explicit input."""
+    resolved = dict(parameters)
+    target = str(data.attrs.get("target_observable", "")).lower()
+    xi = data.attrs.get("xi")
+    has_xi = (
+        isinstance(xi, (int, float))
+        and not isinstance(xi, bool)
+        and math.isfinite(float(xi))
+    )
+    if kernel_id.startswith("quark_gpd_"):
+        explicit = resolved.get("skewness")
+        if has_xi:
+            if explicit is not None and (
+                not isinstance(explicit, (int, float))
+                or isinstance(explicit, bool)
+                or not math.isfinite(float(explicit))
+            ):
+                raise ValueError("kernel_parameters.skewness must be a finite number")
+            if explicit is not None:
+                if not math.isclose(float(explicit), float(xi), rel_tol=0.0, abs_tol=1e-12):
+                    raise ValueError("kernel_parameters.skewness conflicts with the upstream xi attr")
+            resolved["skewness"] = float(xi)
+        elif explicit is None:
+            raise ValueError("GPD matching requires a finite xi attr or explicit kernel_parameters.skewness")
+        elif (
+            not isinstance(explicit, (int, float))
+            or isinstance(explicit, bool)
+            or not math.isfinite(float(explicit))
+        ):
+            raise ValueError("kernel_parameters.skewness must be a finite number")
+    elif target == "gpd" and kernel_id.startswith("quark_pdf_") and has_xi and math.isclose(
+        float(xi), 0.0, rel_tol=0.0, abs_tol=1e-14
+    ):
+        explicit = resolved.get("skewness")
+        if explicit is not None:
+            if (
+                not isinstance(explicit, (int, float))
+                or isinstance(explicit, bool)
+                or not math.isfinite(float(explicit))
+            ):
+                raise ValueError("kernel_parameters.skewness must be a finite number")
+            if not math.isclose(float(explicit), float(xi), rel_tol=0.0, abs_tol=1e-12):
+                raise ValueError("kernel_parameters.skewness conflicts with the upstream xi attr")
+        for name in ("skewness", "epsilon2", "hierarchy_ratio"):
+            resolved.pop(name, None)
+    return resolved
 
 
 def _one(value):
@@ -45,10 +96,15 @@ def run(context: ToolContext) -> dict[str, object]:
     context.params["kernel_id"] = kernel_id
     scheme = str(data.attrs["renormalization_scheme"]).strip().lower()
     kernel = load_kernel(kernel_id, root=root)
+    kernel_signature = inspect.signature(kernel)
+    kernel_parameters = kernel_signature.parameters
     parameter_values = dict(context.params["kernel_parameters"])
     if "zs_fm" in parameter_values:
         raise ValueError("kernel_parameters.zs_fm is supplied by upstream renormalization attrs")
-    kernel_uses_zs = "zs_fm" in inspect.signature(kernel).parameters
+    parameter_values = _context_kernel_parameters(data, kernel_id, parameter_values)
+    if parameter_values != context.params["kernel_parameters"]:
+        context.params["kernel_parameters"] = parameter_values
+    kernel_uses_zs = "zs_fm" in kernel_parameters
     scheme_uses_zs = scheme == "hybrid"
     if kernel_uses_zs != scheme_uses_zs:
         expected = "include" if scheme_uses_zs else "omit"

@@ -1,0 +1,143 @@
+"""Regressions for PR #33 forward-ports across the current main contracts."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from lamet_agent.data import EnsembleData, EnsembleInfo
+from lamet_agent.kernels.implementation import HBAR_C_GEV_FM
+from lamet_agent.stages.correlator_analysis._publish import _longitudinal_skewness
+from lamet_agent.stages.fourier_transform._inspection import _derive_xi, _rephase_measured_gpd
+from lamet_agent.stages.fourier_transform.physics import _gpd_output_component
+from lamet_agent.stages.matching._inspection import _context_kernel_parameters
+from lamet_agent.stages.renormalization.physics import hybrid_ratio
+
+
+def test_gpd_xi_zero_average_momentum_is_rejected_at_both_stage_boundaries():
+    with pytest.raises(ValueError, match="xi is undefined"):
+        _derive_xi(1.0, -1.0)
+    with pytest.raises(ValueError, match="xi is undefined"):
+        _longitudinal_skewness(-1.0, 1.0, required=True)
+    assert _longitudinal_skewness(-1.0, 1.0, required=False) is None
+    assert _derive_xi(3.0, 1.0) == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize(
+    "source_phase,target_phase,phase_delta",
+    [
+        ("barpsi_at_0", "mid_at_0", 0.2),
+        ("mid_at_0", "psi_at_0", 0.2),
+        ("psi_at_0", "barpsi_at_0", -0.4),
+    ],
+)
+def test_measured_signed_z_gpd_is_rephased_before_the_requested_label_is_written(
+    source_phase, target_phase, phase_delta
+):
+    z = np.asarray([-0.3, -0.1, 0.0, 0.1, 0.3])
+    source = np.exp(-np.abs(z)) * np.exp(0.2j * z / HBAR_C_GEV_FM)
+    data = EnsembleData(
+        None,
+        "bootstrap",
+        [source, 1.1 * source],
+        ["z"],
+        {"z": z.tolist()},
+        attrs={"phase_transfer_gpd": source_phase},
+    )
+    result = _rephase_measured_gpd(data, target_phase=target_phase, delta_momentum_gev=0.4)
+    expected_phase = np.exp(phase_delta * 1j * z / HBAR_C_GEV_FM)
+    np.testing.assert_allclose(result.values, np.asarray(data.values) * expected_phase)
+    assert result.attrs["phase_transfer_gpd"] == target_phase
+
+
+@pytest.mark.parametrize(
+    "mode,sector,expected",
+    [
+        ("paired_flow", "valence", "both"),
+        ("measured_signed_z", "full", "both"),
+        ("measured_signed_z", "valence", "re"),
+        ("single_flow", "full", "re"),
+    ],
+)
+def test_gpd_output_projection_preserves_complex_full_measured_sector(mode, sector, expected):
+    data = EnsembleData(
+        None,
+        "bootstrap",
+        [np.asarray([1.0 + 2.0j])],
+        ["z"],
+        {"z": [0.0]},
+        attrs={"gpd_completion_mode": mode},
+    )
+    assert _gpd_output_component(data, sector) == expected
+
+
+def test_zero_skewness_pdf_fallback_drops_only_gpd_specific_kernel_controls():
+    data = SimpleNamespace(attrs={"target_observable": "gpd", "xi": 0.0})
+    values = {"skewness": 0.0, "epsilon2": 1e-5, "hierarchy_ratio": 0.01, "eps": 1e-8}
+    assert _context_kernel_parameters(data, "quark_pdf_gi_gt_hybrid_nlo", values) == {"eps": 1e-8}
+    with pytest.raises(ValueError, match="conflicts with the upstream xi"):
+        _context_kernel_parameters(
+            data,
+            "quark_pdf_gi_gt_hybrid_nlo",
+            {"skewness": 0.2, "epsilon2": 1e-5},
+        )
+
+
+def test_explicit_gpd_skewness_survives_missing_upstream_xi_and_conflicts_are_rejected():
+    data = SimpleNamespace(attrs={"target_observable": "gpd"})
+    assert _context_kernel_parameters(
+        data,
+        "quark_gpd_gi_gt_hybrid_nlo",
+        {"skewness": 0.25, "epsilon2": 1e-5},
+    ) == {"skewness": 0.25, "epsilon2": 1e-5}
+    with pytest.raises(ValueError, match="conflicts with the upstream xi"):
+        _context_kernel_parameters(
+            SimpleNamespace(attrs={"target_observable": "gpd", "xi": 0.3}),
+            "quark_gpd_gi_gt_hybrid_nlo",
+            {"skewness": 0.25},
+        )
+
+
+def test_fixed_hybrid_denominator_requires_exact_target_z_coordinates():
+    ensemble = EnsembleInfo("toy", "toy", 0.1, 0.1, 32, 64, 0.14)
+    target = EnsembleData(
+        ensemble,
+        "bootstrap",
+        [np.asarray([10.0, 20.0, 30.0]), np.asarray([12.0, 22.0, 32.0])],
+        ["z"],
+        {"z": [0.0, 0.1, 0.2]},
+    )
+    denominator = EnsembleData(
+        ensemble,
+        "bootstrap",
+        [np.asarray([2.0, 4.0, 5.0]), np.asarray([2.0, 4.0, 5.0])],
+        ["z"],
+        {"z": [0.0, 0.15, 0.3]},
+        attrs={"uncertainty_mode": "fixed"},
+    )
+    with pytest.raises(ValueError, match="Reference coordinates for 'z' do not cover target"):
+        hybrid_ratio(target, denominator, zs_fm=0.1, delta_m_gev=0.0)
+
+
+def test_fixed_hybrid_denominator_uses_aligned_central_values():
+    ensemble = EnsembleInfo("toy", "toy", 0.1, 0.1, 32, 64, 0.14)
+    z = [0.0, 0.1, 0.2]
+    target = EnsembleData(
+        ensemble,
+        "bootstrap",
+        [np.asarray([10.0, 20.0, 30.0]), np.asarray([12.0, 22.0, 32.0])],
+        ["z"],
+        {"z": z},
+    )
+    denominator = EnsembleData(
+        ensemble,
+        "bootstrap",
+        [np.asarray([2.0, 4.0, 5.0]), np.asarray([2.0, 4.0, 5.0])],
+        ["z"],
+        {"z": z},
+        attrs={"uncertainty_mode": "fixed"},
+    )
+    result = hybrid_ratio(target, denominator, zs_fm=0.1, delta_m_gev=0.0)
+    np.testing.assert_allclose(result.values[:, 0], [5.0, 6.0])
+    np.testing.assert_allclose(result.values[:, 1], [5.0, 5.5])
+    np.testing.assert_allclose(result.values[:, 2], [7.5, 8.0])

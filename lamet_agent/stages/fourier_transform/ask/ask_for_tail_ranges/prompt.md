@@ -51,17 +51,21 @@ policy in order of priority:
    oscillation amplitude through exp[-gap*|z|/(hbar c)]. This does not remove
    physical phases, zero crossings, or all finite-distance turning points.
    Judge candidate windows using the fit diagnostics below; a change of sign
-   or a noisy late excursion alone is not a range veto.
+   or a noisy late excursion alone is not a range veto. An isolated,
+   unsupported large-amplitude excursion after successive points consistent
+   with zero may justify excluding that final point from zmax.
 2. Use raw zmin_fm as the main scan direction. Start at the first available grid
-   point at or just above 0.5 fm, then provide progressively larger grid points
+   point at or just above the applicable minimum, then provide progressively larger grid points
    so that the tail fit can test when chi2/dof stops improving significantly.
    Recommend about 4--5 successive zmin grid points when the input coverage
    allows it, rather than only one or two. Never recommend raw zmin_fm below
-   0.5 fm. Runtime later applies `tail_window_step_offset * z_grid_step_fm`; effective
-   zmin values must lie on the input grid and be at least 0.5 fm for every
-   observable, including authored ranges and systematic variations. Choose raw
-   starts from `eligible_raw_zmin_fm` when supplied. The bound applies to the
-   tail-fit window in |z|, not to the short-distance data retained in the FT.
+   the applicable minimum (0.5 fm for every observable, or a stricter
+   `gpd_min_zmin_fm` for a GPD job). Runtime
+   applies `tail_window_step_offset * z_grid_step_fm`. Effective zmin values
+   must lie on the input grid and meet that minimum, including for systematic
+   variations. Choose from `eligible_raw_zmin_fm` when supplied. The bound
+   applies to the tail-fit window in |z|, not to short-distance data retained
+   in the FT.
 3. Prefer candidate pairs with the same large zmax and ordered increasing
    zmin values. Recommend 2--3 zmax grid points when the input coverage allows
    it, with the largest valid zmax first and carrying the largest-zmax choice
