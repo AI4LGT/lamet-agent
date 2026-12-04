@@ -306,8 +306,7 @@ def check_tmd_modes(context: CheckContext) -> Issue | None:
         return Issue("qda_windows_by_z", str(exc), "Each static override names one physical z coordinate.")
     if by_z and mode == "ratio":
         return Issue(
-            "qda_windows_by_z",
-            "requires an explicit TMD qda_output",
+            "qda_windows_by_z", "requires an explicit TMD qda_output",
             "Coordinate-specific source windows currently apply to native axial TMD fits.",
         )
     if mode != "ratio" and not scope.is_qda:
