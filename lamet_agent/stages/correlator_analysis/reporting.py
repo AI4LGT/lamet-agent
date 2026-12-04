@@ -82,6 +82,21 @@ while successive list entries propagate widened posteriors.
 The selected time window is applied to every production sample.
 """.strip()
 
+
+_GPD_DECOMPOSITION_METHOD = r"""
+The nucleon GPD path forms the non-Breit two-point ratio from packed raw
+three-point channels, applies the symmetric insertion-time plateau average,
+and solves the 16-channel by 8-amplitude system independently for each
+resample, case, flavor, direction, and physical $z$. It then applies the
+configured operator and amplitude phases, averages the two Wilson-line
+directions and the eight equivalent momentum cases, and forms $H$ and $E$
+with the selected convention. The output retains paired resamples; rank
+deficiency prevents publication of an unidentifiable decomposition. The job
+summary includes the z=0 real/imaginary means and uncertainties, the applied
+phase check against local-limit imaginary amplitudes, and covariance-based
+per-case consistency chi-square summaries.
+""".strip()
+
 _TMDWF_METHOD = r"""
 The axial TMDWF fit uses independent authored SS and nonlocal time windows.
 Its periodic spectral terms are $C_{SS}=\sum_n Z_n^2 D_n/(2E_n)$ and
@@ -145,6 +160,8 @@ def _scope_name(scope: object) -> str:
 
 
 def _method_name(method: object, scope: object) -> str:
+    if str(method) == "gpd_decomposition":
+        return "nucleon GPD amplitude decomposition"
     if str(method) == "lanczos":
         return f"Lanczos {_scope_name(scope)} extraction"
     return f"{_scope_name(scope)} fit"
@@ -262,6 +279,8 @@ def _method_lines(records: tuple[StageReportRecord, ...]) -> list[str]:
         lines.append("")
     if any(record.params.get("analysis_method") == "lanczos" for record in records):
         lines.extend([_LANCZOS_METHOD, ""])
+    if any(record.params.get("analysis_method") == "gpd_decomposition" for record in records):
+        lines.extend([_GPD_DECOMPOSITION_METHOD, ""])
     return lines
 
 
@@ -897,7 +916,7 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
         candidate = _candidate_for_record(record)
         candidates = diagnostics.get("candidates", []) if isinstance(diagnostics, Mapping) else []
         decisions = summary.get("decisions", {})
-        output_coordinate = next(iter(record.output.coords))
+        output_coordinate = "z" if "z" in record.output.dims else next(iter(record.output.coords))
         grid_symbol = "z/a" if params.get("analysis_method") == "lanczos" else output_coordinate
         output_grid = describe_grid(record.output.coords[output_coordinate], symbol=grid_symbol)
         selected_method = (

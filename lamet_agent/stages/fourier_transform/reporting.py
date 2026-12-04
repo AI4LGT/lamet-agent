@@ -194,6 +194,61 @@ def _range_records(record: StageReportRecord) -> list[dict[str, object]]:
 
 
 def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_directory: Path) -> Path:
+    bg_records = tuple(record for record in records if record.params.get("method") == "backus_gilbert")
+    if bg_records:
+        ordinary_records = tuple(record for record in records if record.params.get("method") != "backus_gilbert")
+        if ordinary_records:
+            lines = write_stage_report(records=ordinary_records, artifact_directory=artifact_directory).read_text(
+                encoding="utf-8"
+            ).splitlines()
+            lines.extend(["", "## Backus-Gilbert Jobs", ""])
+        else:
+            lines = [
+                "# Fourier Transform Stage Report",
+                "",
+                "Backus-Gilbert jobs reconstruct directly from measured coordinate-space samples. The Ioffe phase is "
+                "dimensionless, nu = Pz[GeV] z[fm] / hbarc; the input momentum and coordinate provenance are retained.",
+                "",
+                "| job | method | Pz [GeV] | zmax requested / used [a] | x points | z points | "
+                "mean resolution spread | max resolution spread |",
+                "|---|---|---:|---:|---:|---:|---:|---:|",
+            ]
+        if ordinary_records:
+            lines.extend(
+                [
+                    "| job | method | Pz [GeV] | zmax requested / used [a] | x points | z points | "
+                    "mean resolution spread | max resolution spread |",
+                    "|---|---|---:|---:|---:|---:|---:|---:|",
+                ]
+            )
+        for record in bg_records:
+            attrs = output_attrs(record)
+            diagnostics = record.summary.get("diagnostics", {})
+            lines.append(
+                f"| `{record.job_id}` | `{attrs.get('fourier_strategy')}` | "
+                f"{format_value(attrs.get('momentum_gev'))} | "
+                f"{format_value(diagnostics.get('zmax_lattice'))} / "
+                f"{format_value(diagnostics.get('zmax_effective_lattice'))} | "
+                f"{format_value(diagnostics.get('n_x'))} | "
+                f"{format_value(diagnostics.get('n_z'))} | "
+                f"{format_value(diagnostics.get('resolution_spread_mean'))} | "
+                f"{format_value(diagnostics.get('resolution_spread_max'))} |"
+            )
+        lines.extend(
+            [
+                "",
+                "Resolution spreads are computed from the unregularized BG penalty moments using the regularized, "
+                "normalized coefficients; they are numerical diagnostics, not a physics uncertainty estimate.",
+                "",
+                "## Artifacts",
+                "",
+                "| job | artifact |",
+                "|---|---|",
+            ]
+        )
+        for record in bg_records:
+            lines.extend(artifact_rows(record, artifact_directory))
+        return write_report(artifact_directory, lines)
     if any(record.params.get("strategy") == "tmd" for record in records):
         lines = [
             "# TMD Fourier Transform Stage Report",

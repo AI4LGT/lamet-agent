@@ -2,7 +2,12 @@
 
 A dataset path may contain coordinate placeholders such as ``{tsep}`` and
 ``{z}``.  ``dataset_dims`` states the leaf-array axis order explicitly; the
-loader never guesses axes from shapes.
+loader never guesses axes from shapes. For ``analysis_method=gpd_decomposition``,
+raw three-point records use dimensions ``configuration,tau,z,packed_component``
+with ``packed_component=[0,1,2,3,4,5,6,7]`` and selectors ``gpd_case``,
+``projector``, ``gamma``, and ``stout``. Standard two-point records have equal
+source and sink momenta. All selected records share one ``resample_group``;
+optional real ``configuration_ids`` identify and align raw configuration rows.
 """
 
 from __future__ import annotations
@@ -403,7 +408,13 @@ def load_descriptor(path: Path, *, selected_ids: set[str] | None = None) -> dict
 
 
 def resample_correlators(
-    raw: dict[str, Any], *, mode: str, group: str, bin_size: int, n_boot: int | None, seed: int,
+    raw: dict[str, Any],
+    *,
+    mode: str,
+    group: str,
+    bin_size: int,
+    n_boot: int | None,
+    seed: int,
     tracked: bool = False,
 ) -> dict[str, EnsembleData]:
     """Apply one explicit plan to every configuration-aligned correlator."""
@@ -457,17 +468,19 @@ def resample_correlators(
         if tracked:
             frame_header = json.dumps(
                 {"algorithm": "group-bootstrap-v1", "seed": int(seed), "samples": int(n_boot)}
-                if mode == "bootstrap" else {"algorithm": "group-jackknife-v1"}, sort_keys=True
+                if mode == "bootstrap"
+                else {"algorithm": "group-jackknife-v1"},
+                sort_keys=True,
             )
-            attrs.update({
-                "replica_frame_id": hashlib.sha256(frame_header.encode()).hexdigest(),
-                "resample_lineage": json.dumps({group: resample_id}, sort_keys=True, separators=(",", ":")),
-                "configuration_ids": json.dumps(raw.get("configuration_ids", [])),
-            })
+            attrs.update(
+                {
+                    "replica_frame_id": hashlib.sha256(frame_header.encode()).hexdigest(),
+                    "resample_lineage": json.dumps({group: resample_id}, sort_keys=True, separators=(",", ":")),
+                    "configuration_ids": json.dumps(raw.get("configuration_ids", [])),
+                }
+            )
             if mode == "jackknife":
-                attrs["jackknife_groups"] = json.dumps(
-                    {group: sampled.n_sample}, sort_keys=True, separators=(",", ":")
-                )
+                attrs["jackknife_groups"] = json.dumps({group: sampled.n_sample}, sort_keys=True, separators=(",", ":"))
                 attrs["central_estimator"] = "mean_native_jackknife"
         result[correlator_id] = EnsembleData(
             sampled.ensemble,
@@ -568,6 +581,7 @@ def prepare_resampling_groups(document: dict[str, Any], root: Path) -> dict[str,
     exclusion_reasons: dict[str, dict[str, list[dict[str, str]]]] = {}
     for job in block.get("jobs", []):
         params = {**block.get("defaults", {}), **job}
+        gpd_decomposition = params.get("analysis_method", "lsqfit") == "gpd_decomposition"
         sources = []
         for source in job.get("inputs", {}).get("correlators", []):
             path = Path(source["json"])
@@ -582,6 +596,7 @@ def prepare_resampling_groups(document: dict[str, Any], root: Path) -> dict[str,
             three = next(record for _, record in sources if record["correlator_type"] == "three_point")
         for path, record in sources:
             group = record.get("selectors", {}).get("resample_group")
+            identities = record.get("selectors", {}).get("configuration_ids")
             if group is None:
                 continue
             if not isinstance(group, str) or not group:
@@ -589,18 +604,37 @@ def prepare_resampling_groups(document: dict[str, Any], root: Path) -> dict[str,
             loaded = load_descriptor(path, selected_ids={record["id"]})
             data = loaded["correlators"][record["id"]]
             count = data.n_sample
-            identities = record.get("selectors", {}).get("configuration_ids", list(range(count)))
+            explicit = identities is not None
+            identities = identities if explicit else list(range(count))
             if not isinstance(identities, list) or len(identities) != count or len(set(map(str, identities))) != count:
                 raise ValueError("configuration_ids must uniquely identify every raw configuration in order")
             identities = list(map(str, identities))
             geometry = tuple(getattr(data.ensemble, name) for name in ("a_s", "a_t", "L_s", "L_t"))
             if group in groups:
-                if groups[group]["all_configuration_ids"] != identities or groups[group]["geometry"] != geometry:
+                if not gpd_decomposition and (
+                    groups[group]["all_configuration_ids"] != identities or groups[group]["geometry"] != geometry
+                ):
                     raise ValueError(f"resample_group '{group}' has inconsistent configuration ordering or lattice")
             else:
-                groups[group] = {"all_configuration_ids": identities, "geometry": geometry}
+                groups[group] = {
+                    "all_configuration_ids": identities,
+                    "canonical_configuration_ids": identities,
+                    "geometry": geometry,
+                }
                 masks[group] = np.ones(count, dtype=bool)
                 exclusion_reasons[group] = {}
+            if gpd_decomposition and explicit:
+                order = [identities.index(identity) for identity in groups[group]["canonical_configuration_ids"]]
+                data = EnsembleData(
+                    data.ensemble,
+                    data.resample,
+                    [data.values[index] for index in order],
+                    data.dims,
+                    data.coords,
+                    attrs=data.attrs,
+                    name=data.name,
+                )
+                identities = groups[group]["canonical_configuration_ids"]
             fit_params = params
             if state_windows and record["correlator_type"] == "two_point":
                 state = "initial" if record["sink_momentum"] == three["source_momentum"] else "final"
@@ -608,26 +642,30 @@ def prepare_resampling_groups(document: dict[str, Any], root: Path) -> dict[str,
             finite = _finite_fit_configurations(data, fit_params)
             masks[group] &= finite
             for index in np.flatnonzero(~finite):
-                exclusion_reasons[group].setdefault(str(index), []).append({
-                    "configuration_id": identities[index],
-                    "job_id": job["id"],
-                    "correlator_id": record["id"],
-                    "reason": "nonfinite_in_authored_fit_domain",
-                })
+                exclusion_reasons[group].setdefault(str(index), []).append(
+                    {
+                        "configuration_id": identities[index],
+                        "job_id": job["id"],
+                        "correlator_id": record["id"],
+                        "reason": "nonfinite_in_authored_fit_domain",
+                    }
+                )
     for group, entry in groups.items():
         mask = masks[group]
         retained = np.flatnonzero(mask).tolist()
         if len(retained) // int(document["metadata"]["bin_size"]) < 2:
             raise ValueError(f"resample_group '{group}' has fewer than two valid configuration bins")
-        entry.update({
-            "retained_indices": retained,
-            "excluded_indices": np.flatnonzero(~mask).tolist(),
-            "configuration_ids": [entry["all_configuration_ids"][index] for index in retained],
-            "exclusion_reasons": {
-                index: sorted(reasons, key=lambda reason: (reason["job_id"], reason["correlator_id"]))
-                for index, reasons in sorted(exclusion_reasons[group].items(), key=lambda item: int(item[0]))
-            },
-        })
+        entry.update(
+            {
+                "retained_indices": retained,
+                "excluded_indices": np.flatnonzero(~mask).tolist(),
+                "configuration_ids": [entry["canonical_configuration_ids"][index] for index in retained],
+                "exclusion_reasons": {
+                    index: sorted(reasons, key=lambda reason: (reason["job_id"], reason["correlator_id"]))
+                    for index, reasons in sorted(exclusion_reasons[group].items(), key=lambda item: int(item[0]))
+                },
+            }
+        )
     return groups
 
 
@@ -678,7 +716,25 @@ def ensure_raw_correlators(
             configuration_ids = list(loaded["configuration_ids"])
         elif current_ensemble != ensemble or current_count != configuration_count:
             raise ValueError("selected correlators must share one ensemble and configuration count")
-        selected.update(loaded["correlators"])
+        for identifier, value in loaded["correlators"].items():
+            if context.params.get("analysis_method") == "gpd_decomposition":
+                selectors = next(record for record in descriptor["correlators"] if record["id"] == identifier)[
+                    "selectors"
+                ]
+                attrs = dict(value.attrs)
+                attrs.update(
+                    {key: selectors[key] for key in ("gpd_case", "projector", "gamma", "stout") if key in selectors}
+                )
+                value = EnsembleData(
+                    value.ensemble,
+                    value.resample,
+                    list(value.values),
+                    value.dims,
+                    value.coords,
+                    attrs=attrs,
+                    name=value.name,
+                )
+            selected[identifier] = value
         records.update({record["id"]: record for record in descriptor["correlators"]})
     if set(selected) != requested:
         raise ValueError(
@@ -703,16 +759,37 @@ def ensure_raw_correlators(
         if group not in groups:
             raise ValueError(f"resampling group '{group}' was not preflighted")
         plan = groups[group]
+        if context.params.get("analysis_method") == "gpd_decomposition":
+            canonical_ids = plan["canonical_configuration_ids"]
+            for identifier, value in selected.items():
+                identities = records[identifier].get("selectors", {}).get("configuration_ids")
+                if identities is not None:
+                    identities = list(map(str, identities))
+                    order = [identities.index(identity) for identity in canonical_ids]
+                    selected[identifier] = EnsembleData(
+                        value.ensemble,
+                        value.resample,
+                        [value.values[index] for index in order],
+                        value.dims,
+                        value.coords,
+                        attrs=value.attrs,
+                        name=value.name,
+                    )
         indices = np.asarray(plan["retained_indices"], dtype=int)
         configuration_ids = list(plan["configuration_ids"])
         selected = {
             key: EnsembleData(
-                item.ensemble, "raw", list(np.asarray(item.values)[indices]), item.dims, item.coords,
+                item.ensemble,
+                "raw",
+                list(np.asarray(item.values)[indices]),
+                item.dims,
+                item.coords,
                 attrs={
                     **item.attrs,
                     "excluded_configurations": json.dumps(plan["excluded_indices"]),
                     "excluded_configuration_reasons": json.dumps(plan["exclusion_reasons"], sort_keys=True),
-                }, name=item.name,
+                },
+                name=item.name,
             )
             for key, item in selected.items()
         }
@@ -752,5 +829,10 @@ def ensure_correlators(
     return resampled
 
 
-__all__ = ["ensure_correlators", "ensure_raw_correlators", "load_descriptor", "resample_correlators",
-           "prepare_resampling_groups"]
+__all__ = [
+    "ensure_correlators",
+    "ensure_raw_correlators",
+    "load_descriptor",
+    "resample_correlators",
+    "prepare_resampling_groups",
+]

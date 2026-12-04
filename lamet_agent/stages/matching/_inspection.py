@@ -18,12 +18,10 @@ def _context_kernel_parameters(data: Any, kernel_id: str, parameters: Mapping[st
     resolved = dict(parameters)
     target = str(data.attrs.get("target_observable", "")).lower()
     xi = data.attrs.get("xi")
-    has_xi = (
-        isinstance(xi, (int, float))
-        and not isinstance(xi, bool)
-        and math.isfinite(float(xi))
-    )
-    if kernel_id.startswith("quark_gpd_"):
+    has_xi = isinstance(xi, (int, float)) and not isinstance(xi, bool) and math.isfinite(float(xi))
+    if kernel_id == "quark_gpd_gi_gt_ri_mom_nlo":
+        resolved.pop("skewness", None)
+    elif kernel_id.startswith("quark_gpd_"):
         explicit = resolved.get("skewness")
         if has_xi:
             if explicit is not None and (
@@ -38,14 +36,13 @@ def _context_kernel_parameters(data: Any, kernel_id: str, parameters: Mapping[st
             resolved["skewness"] = float(xi)
         elif explicit is None:
             raise ValueError("GPD matching requires a finite xi attr or explicit kernel_parameters.skewness")
-        elif (
-            not isinstance(explicit, (int, float))
-            or isinstance(explicit, bool)
-            or not math.isfinite(float(explicit))
-        ):
+        elif not isinstance(explicit, (int, float)) or isinstance(explicit, bool) or not math.isfinite(float(explicit)):
             raise ValueError("kernel_parameters.skewness must be a finite number")
-    elif target == "gpd" and kernel_id.startswith("quark_pdf_") and has_xi and math.isclose(
-        float(xi), 0.0, rel_tol=0.0, abs_tol=1e-14
+    elif (
+        target == "gpd"
+        and kernel_id.startswith("quark_pdf_")
+        and has_xi
+        and math.isclose(float(xi), 0.0, rel_tol=0.0, abs_tol=1e-14)
     ):
         explicit = resolved.get("skewness")
         if explicit is not None:
@@ -119,6 +116,8 @@ def run(context: ToolContext) -> dict[str, object]:
         ):
             raise ValueError("hybrid quasi input requires a finite positive zs_fm attr")
         parameter_values["zs_fm"] = float(switch)
+    if "lattice_spacing_fm" in kernel_parameters:
+        parameter_values["lattice_spacing_fm"] = float(data.ensemble.a_s)
     issues = _kernel_parameter_issues(kernel, parameter_values)
     if issues:
         raise ValueError("; ".join(f"{issue.path}: {issue.message}" for issue in issues))

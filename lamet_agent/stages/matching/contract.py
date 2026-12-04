@@ -25,7 +25,7 @@ from lamet_agent.contract import (
 
 
 _DATA_KERNEL_ARGUMENTS = frozenset({"x_out", "x_in"})
-_CONTEXT_KERNEL_ARGUMENTS = frozenset({"momentum_gev", "scale_gev", "zs_fm", "skewness"})
+_CONTEXT_KERNEL_ARGUMENTS = frozenset({"momentum_gev", "scale_gev", "zs_fm", "skewness", "lattice_spacing_fm"})
 
 
 def _positive(value: int | float) -> bool:

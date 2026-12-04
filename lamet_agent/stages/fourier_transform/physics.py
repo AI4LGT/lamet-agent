@@ -9,6 +9,7 @@ from typing import Any, Literal, Mapping
 
 import gvar as gv
 import numpy as np
+from scipy.integrate import quad
 
 from lamet_agent.data import EnsembleData
 from lamet_agent.kernels.implementation import HBAR_C_GEV_FM
@@ -16,6 +17,111 @@ from lamet_agent.parallel import FitNumericalError, fourier_transform, nonlinear
 from lamet_agent.stages._priors import merge_priors, prior_diagnostics
 from lamet_agent.parallel._pool import _ParallelPool
 from lamet_agent.ui import track
+
+
+def backus_gilbert_transform(
+    data: EnsembleData,
+    x_grid: list[float],
+    *,
+    zmax: int | None = None,
+    xc: float = 3.0,
+    rho: float = 0.001,
+    input_imag_sign: int = 1,
+) -> tuple[EnsembleData, dict[str, float]]:
+    """Backus-Gilbert reconstruction from measured z samples, with physical Ioffe times."""
+    z_input = np.asarray(data.coords["z"], dtype=float)
+    x = np.asarray(x_grid, dtype=float)
+    a_s = getattr(data.ensemble, "a_s", None)
+    momentum = data.attrs.get("momentum_gev")
+    lattice_z_input = z_input / float(a_s)
+    z_indices = np.arange(z_input.size)
+    if zmax is not None:
+        z_indices = np.flatnonzero((lattice_z_input >= 0) & (lattice_z_input <= zmax))
+    z = z_input[z_indices]
+    lattice_z = lattice_z_input[z_indices]
+    nu = float(momentum) * z / HBAR_C_GEV_FM
+    dx = 0.01
+    grid = np.arange(dx / 2, xc + dx * 0.6, dx)
+    z_axis = data.dims.index("z")
+    values = np.moveaxis(np.asarray(data.values), z_axis + 1, -1)[..., z_indices]
+    reconstructed = np.empty((*values.shape[:-1], x.size), dtype=float)
+    spreads = []
+    for sine in (False, True):
+        kernel = np.sin if sine else np.cos
+        u = np.asarray([quad(lambda y: kernel(n * y), 0, xc)[0] for n in nu])
+        moments = np.empty((grid.size, z.size, z.size))
+        for k, xb in enumerate(grid):
+            for i in range(z.size):
+                for j in range(i, z.size):
+                    value = quad(lambda y: (y - xb) ** 2 * kernel(nu[i] * y) * kernel(nu[j] * y), 0, xc)[0]
+                    moments[k, i, j] = moments[k, j, i] = value
+        coefficients = np.zeros((grid.size + 1, z.size))
+        for k, moment in enumerate(moments):
+            coeff = np.linalg.solve(moment + rho * np.eye(z.size), u)
+            coefficients[k] = coeff / np.dot(coeff, u)
+        if sine:
+            a_sin = coefficients
+            spreads.extend(
+                float(np.sqrt(max(coeff @ moments[k] @ coeff, 0.0)))
+                for k, coeff in enumerate(coefficients[: grid.size])
+            )
+        else:
+            a_cos = coefficients
+    for k, xv in enumerate(x):
+        sign = -1.0 if xv >= 0 else 1.0
+        ax = abs(xv)
+        lo = int(ax / dx)
+        hi = lo + 1
+        frac = (ax - lo * dx) / dx
+        wre = 0.5 * (a_cos[lo] + frac * (a_cos[hi] - a_cos[lo]))
+        wim = sign * 0.5 * (a_sin[lo] + frac * (a_sin[hi] - a_sin[lo]))
+        reconstructed[..., k] = np.sum(values.real * wre + input_imag_sign * values.imag * wim, axis=-1)
+    reconstructed = np.moveaxis(reconstructed, -1, z_axis + 1)
+    attrs = dict(data.attrs)
+    attrs.update(
+        {
+            "fourier_method": "backus_gilbert",
+            "fourier_strategy": "backus_gilbert",
+            "source_component": str(data.attrs.get("source_component", "both")),
+            "output_component": "both",
+            "momentum_gev": float(momentum),
+            "bg_xc": float(xc),
+            "bg_rho": float(rho),
+            "bg_input_imag_sign": int(input_imag_sign),
+            "bg_zmax_lattice": float(zmax) if zmax is not None else float(lattice_z[-1]),
+            "bg_zmax_effective_lattice": float(lattice_z[-1]),
+            "bg_phase": "x*Pz[GeV]*z[fm]/hbarc",
+            "coord_unit": "dimensionless",
+            "z_lattice_integer_compatibility": 1,
+        }
+    )
+    output_dims = list(data.dims)
+    output_dims[z_axis] = "x"
+    attrs["units"] = json.dumps({"values": "dimensionless", **{dim: "dimensionless" for dim in output_dims}})
+    output_coords = {name: list(coordinate) for name, coordinate in data.coords.items() if name != "z"}
+    output_coords["x"] = x.tolist()
+    output = EnsembleData(
+        data.ensemble,
+        data.resample,
+        list(reconstructed),
+        output_dims,
+        output_coords,
+        attrs=attrs,
+        name="quasi_distribution",
+    )
+    output.array = output.array.assign_coords(resample=data.array.coords["resample"])
+    diagnostics = {
+        "zmax_lattice": float(zmax) if zmax is not None else float(lattice_z[-1]),
+        "zmax_effective_lattice": float(lattice_z[-1]),
+        "n_z_input": float(z_input.size),
+        "n_z": float(z.size),
+        "n_x": float(x.size),
+        "nu_min": float(np.min(nu)),
+        "nu_max": float(np.max(nu)),
+        "resolution_spread_mean": float(np.mean(spreads)),
+        "resolution_spread_max": float(np.max(spreads)),
+    }
+    return output, diagnostics
 
 
 def load_data(value: Any) -> EnsembleData:
@@ -427,7 +533,8 @@ def _internal_start(
     result = gv.BufferDict()
     for index, value in enumerate(initial):
         result[f"u{index}"] = (
-            float(value) + lambda0_gev if names[index] == "Lambda"
+            float(value) + lambda0_gev
+            if names[index] == "Lambda"
             else _bounded_to_internal(float(value), float(lower[index]), float(upper[index]))
         )
     return result
@@ -442,7 +549,8 @@ def _physical_tail_parameters(
     lower, upper = bounds
     return {
         name: (
-            parameters[f"u{index}"] - lambda0_gev if name == "Lambda"
+            parameters[f"u{index}"] - lambda0_gev
+            if name == "Lambda"
             else _internal_to_bounded(parameters[f"u{index}"], float(lower[index]), float(upper[index]))
         )
         for index, name in enumerate(names)
@@ -538,9 +646,7 @@ def fit_tail_parameters(
     widths = np.asarray([float(prior_widths[name]) for name in names], dtype=float)
     if np.any(~np.isfinite(initial)) or np.any(~np.isfinite(widths)) or np.any(widths <= 0):
         raise ValueError("tail prior means must be finite and widths must be finite and positive")
-    prior_inputs = merge_priors(
-        {name: gv.gvar(prior_means[name], prior_widths[name]) for name in names}, priors
-    )
+    prior_inputs = merge_priors({name: gv.gvar(prior_means[name], prior_widths[name]) for name in names}, priors)
     initial = np.asarray([float(gv.mean(prior_inputs[name])) for name in names], dtype=float)
     widths = np.asarray([float(gv.sdev(prior_inputs[name])) for name in names], dtype=float)
     if initial[names.index("Lambda")] + lambda0_gev <= 0.0:
@@ -598,12 +704,6 @@ def fit_tail_parameters(
         )
         covariance = np.diag(fit_error**2)
     bounds = _tail_bounds(names, lambda0_gev)
-    for index, name in enumerate(names):
-        if name in (priors or {}) and not bounds[0][index] < initial[index] < bounds[1][index]:
-            raise ValueError(
-                f"prior {name!r} mean must lie strictly inside "
-                f"({bounds[0][index]}, {bounds[1][index]})"
-            )
     internal_start = _internal_start(initial, bounds, names, lambda0_gev)
     prior = gv.BufferDict()
     for index, width in enumerate(widths):
@@ -692,7 +792,8 @@ def fit_tail_parameters(
         "sample_error_mode": sample_error_mode,
         "prior_convention": "physical_mass_gap_other_internal_sdev",
         "mass_gap_prior_gev": {
-            "mean": float(gv.mean(prior[mass_gap_key])), "sdev": float(gv.sdev(prior[mass_gap_key]))
+            "mean": float(gv.mean(prior[mass_gap_key])),
+            "sdev": float(gv.sdev(prior[mass_gap_key])),
         },
         "mass_gap_lower_bound_gev": 0.0,
         "base_fit_priors": base_fit_priors,

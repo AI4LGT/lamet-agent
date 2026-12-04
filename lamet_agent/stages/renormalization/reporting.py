@@ -115,7 +115,7 @@ coordinate coverage are inherited from the fitted factor.
 """.strip()
 
 
-_SCHEME_LABELS = {"ratio": "ratio", "hybrid": "hybrid", "msbar": "MSbar"}
+_SCHEME_LABELS = {"ratio": "ratio", "hybrid": "hybrid", "msbar": "MSbar", "ri_mom": "RI/MOM"}
 _POLICY_LABELS = {
     "strict": "require full target/factor overlap",
     "intersection": "keep only the common z range",
@@ -158,6 +158,20 @@ def _method_text(records: tuple[StageReportRecord, ...]) -> list[str]:
         elif strategy == "self_renormalization":
             title = f"Self-renormalization ({scheme_label} prescription)"
             formula = _SELF_HYBRID if scheme == "hybrid" else _SELF_MSBAR if scheme == "msbar" else _SELF_RATIO
+        elif strategy == "external_denominator" and scheme == "ri_mom":
+            title = "RI/MOM renormalization with an external Z(z) table"
+            conjugates = {
+                bool(record.params.get("conjugate", True))
+                for record in records
+                if record.params["strategy"] == strategy and record.params["scheme"] == scheme
+            }
+            conjugate = conjugates != {False}
+            operation = "conj(X_bare)" if conjugate else "X_bare"
+            formula = (
+                f"Each sample is multiplied by the supplied complex factor, X_R(z) = {operation} Z(z), "
+                "using integer z/a coordinates. The output keeps the target/table overlap; uncertainties "
+                "listed for Z are not propagated."
+            )
         else:
             title = f"External denominator ({scheme_label} prescription)"
             formula = _EXTERNAL_HYBRID if scheme == "hybrid" else _EXTERNAL_RATIO

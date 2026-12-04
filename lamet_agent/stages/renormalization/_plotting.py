@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from itertools import product
 import math
 from numbers import Real
 from pathlib import Path
@@ -184,7 +185,37 @@ def render_result(
         fallback=str(data.name or "result"),
     )
     start_plot()
-    if np.iscomplexobj(data.values):
+    component_dims = [dim for dim in data.dims if dim != "z"]
+    if data.attrs.get("renormalization_scheme") == "ri_mom" and component_dims:
+        component_coordinates = [data.coords[dim] for dim in component_dims]
+        for series_index, coordinate_values in enumerate(product(*component_coordinates)):
+            component = data
+            labels = []
+            for dim, coordinate in zip(component_dims, coordinate_values):
+                component = component.at(dim, coordinate)
+                labels.append(f"{dim}={coordinate}")
+            component_label = f"{base_label}, {', '.join(labels)}"
+            if np.iscomplexobj(component.values):
+                errorline(
+                    component.coords["z"], component.real.average(mode),
+                    color=series_color(series_index * 2), label=f"{component_label}, Re",
+                )
+                errorline(
+                    component.coords["z"], component.imag.average(mode),
+                    color=series_color(series_index * 2 + 1), marker="s", label=f"{component_label}, Im",
+                )
+            else:
+                errorline(
+                    component.coords["z"], component.average(mode),
+                    color=series_color(series_index), label=component_label,
+                )
+        ylabel = (
+            RENORMALIZED_MATRIX_ELEMENT_LABELS["both"]
+            if np.iscomplexobj(data.values)
+            else RENORMALIZED_MATRIX_ELEMENT_LABELS["real"]
+        )
+        legend = True
+    elif np.iscomplexobj(data.values):
         errorline(data.coords["z"], data.real.average(mode), color=series_color(0), label=f"{base_label}, Re")
         errorline(
             data.coords["z"], data.imag.average(mode), color=series_color(1), marker="s", label=f"{base_label}, Im"

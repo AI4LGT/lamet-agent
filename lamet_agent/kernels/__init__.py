@@ -16,8 +16,9 @@ from typing import Any, Mapping
 
 
 _SAFE_TOKEN = re.compile(r"[a-z][a-z0-9]*")
+_SAFE_SCHEME = re.compile(r"(?:[a-z][a-z0-9]*|ri_mom)")
 _VALID_GAUGES = frozenset({"gi", "cg"})
-_VALID_SCHEMES = frozenset({"ratio", "hybrid", "msbar"})
+_VALID_SCHEMES = frozenset({"ratio", "hybrid", "msbar", "ri_mom"})
 _VALID_RESUMMATIONS = frozenset({"", "rgr", "lrr", "rgr_lrr", "rgr_tr", "rgr_lrr_tr"})
 
 
@@ -61,7 +62,8 @@ def matching_kernel_id(
         "order": order,
     }
     for name, value in values.items():
-        if not isinstance(value, str) or not _SAFE_TOKEN.fullmatch(value.strip().lower()):
+        pattern = _SAFE_SCHEME if name == "renormalization_scheme" else _SAFE_TOKEN
+        if not isinstance(value, str) or not pattern.fullmatch(value.strip().lower()):
             raise ValueError(f"matching provenance '{name}' must be a lowercase-safe token")
     parton = str(parton).strip().lower()
     observable = str(observable).strip().lower()
@@ -83,6 +85,14 @@ def matching_kernel_id(
         raise ValueError(f"matching provenance gfix must be 'gi' or 'cg', got {gauge!r}")
     if scheme not in _VALID_SCHEMES:
         raise ValueError(f"matching scheme is not supported: {scheme!r}")
+    if scheme == "ri_mom":
+        if (parton, observable, gauge, operator) != ("quark", "gpd", "gi", "gt") or float(
+            attrs.get("xi", float("nan"))
+        ) != 0.0:
+            raise ValueError("RI/MOM GPD matching supports quark GI gamma-t inputs at xi=0 only")
+        if order != "nlo" or resummation:
+            raise ValueError("RI/MOM GPD matching supports order='nlo' with empty resummation only")
+        return "quark_gpd_gi_gt_ri_mom_nlo"
     if order not in {"nlo", "nnlo"}:
         raise ValueError(f"matching order is not supported: {order!r}; use 'nlo' or 'nnlo'")
     if order == "nnlo" and (parton, observable, gauge, operator, scheme) != (

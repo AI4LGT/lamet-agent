@@ -1,0 +1,169 @@
+"""RI/MOM external-factor application in the renormalization stage."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from lamet_agent.agent import ToolContext
+from lamet_agent.data import EnsembleData, EnsembleInfo
+from lamet_agent.stages.renormalization._apply import run as apply_renormalization
+from lamet_agent.stages.renormalization import _plotting
+
+
+def _write_table(path: Path, count: int) -> np.ndarray:
+    z_over_a = np.arange(count)
+    factors = 0.7 + 0.2 * z_over_a - 0.05j * z_over_a
+    order = np.arange(count)[::-1]
+    np.savetxt(
+        path,
+        np.column_stack(
+            [
+                np.full(count, 3.8082),
+                z_over_a[order],
+                factors.real[order],
+                factors.imag[order],
+                np.full(count, 1e-3),
+                np.full(count, 1e-3),
+            ]
+        ),
+        fmt="%.6f",
+    )
+    return factors
+
+
+def test_ri_mom_external_denominator_multiplies_and_keeps_provenance(tmp_path: Path, monkeypatch) -> None:
+    factors = _write_table(tmp_path / "z.dat", 3)
+    bare_values = np.arange(24, dtype=float).reshape(4, 2, 3) + 1j
+    bare = EnsembleData(
+        EnsembleInfo("toy", "toy", 0.1, 0.1, 32, 32, 0.2),
+        "bootstrap",
+        list(bare_values),
+        ["flavor", "z"],
+        {"flavor": ["u", "d"], "z": [0.0, 0.1, 0.2]},
+        attrs={"coord_unit": "fm", "sample_error_mode": "variance"},
+    )
+    artifact_directory = tmp_path / "artifacts"
+    artifact_directory.mkdir()
+
+    def render(*args, **kwargs):
+        plot_directory = kwargs["directory"]
+        plot_directory.mkdir(parents=True, exist_ok=True)
+        (plot_directory / "result.pdf").write_bytes(b"test")
+        return "result", "test plot"
+
+    monkeypatch.setattr("lamet_agent.stages.renormalization._apply.render_result", render)
+    context = ToolContext(
+        {"metadata": {"sample_error_mode": "variance"}},
+        tmp_path / "manifest.json",
+        "renormalization",
+        "ri_job",
+        {"strategy": "external_denominator", "scheme": "ri_mom", "type": "apply", "normalization": False},
+        {"target": bare, "z_factor": {"file": str(tmp_path / "z.dat")}},
+        {},
+        {"aligned_inputs": {"target": bare}},
+        artifact_directory,
+        np.random.default_rng(1),
+    )
+    apply_renormalization(context)
+    result = context.output
+    assert result.resample == bare.resample
+    assert result.ensemble == bare.ensemble
+    assert result.coords["z"] == bare.coords["z"]
+    np.testing.assert_allclose(np.asarray(result.values), np.conj(bare_values) * factors, rtol=1e-12)
+    assert result.attrs["z_factor_file"].endswith("z.dat")
+    assert result.attrs["z_factor_scale"] == 3.8082
+    assert result.attrs["renormalization_uncertainty"] == "Z uncertainties not propagated"
+    units = json.loads(result.attrs["units"])
+    assert units["flavor"] == "dimensionless"
+    assert units["z"] == "fm"
+
+
+def test_ri_mom_external_denominator_rejects_unmatched_z(tmp_path: Path) -> None:
+    table = tmp_path / "z.dat"
+    _write_table(table, 3)
+    bare = EnsembleData(
+        EnsembleInfo("toy", "toy", 0.1, 0.1, 32, 32, 0.2),
+        "bootstrap",
+        [np.ones((2, 3), dtype=complex) for _ in range(4)],
+        ["flavor", "z"],
+        {"flavor": ["u", "d"], "z": [0.0, 0.1, 0.3]},
+        attrs={"coord_unit": "fm", "sample_error_mode": "variance"},
+    )
+    artifact_directory = tmp_path / "artifacts"
+    artifact_directory.mkdir()
+    context = ToolContext(
+        {"metadata": {"sample_error_mode": "variance"}},
+        tmp_path / "manifest.json",
+        "renormalization",
+        "ri_job",
+        {"strategy": "external_denominator", "scheme": "ri_mom", "type": "apply", "normalization": False},
+        {"target": bare, "z_factor": {"file": str(table)}},
+        {},
+        {"aligned_inputs": {"target": bare}},
+        artifact_directory,
+        np.random.default_rng(1),
+    )
+
+    with pytest.raises(ValueError, match="each RI/MOM target z/a must match exactly one row"):
+        apply_renormalization(context)
+
+
+def test_ri_mom_inspection_keeps_text_z_factor_out_of_netcdf_alignment(tmp_path: Path) -> None:
+    from lamet_agent.stages.renormalization._inspection import run as inspect_renormalization
+
+    bare = EnsembleData(
+        EnsembleInfo("toy", "toy", 0.1, 0.1, 32, 32, 0.2),
+        "bootstrap",
+        [np.ones((2, 3), dtype=complex) for _ in range(4)],
+        ["flavor", "z"],
+        {"flavor": ["u", "d"], "z": [0.0, 0.1, 0.2]},
+        attrs={"coord_unit": "fm", "sample_error_mode": "variance"},
+    )
+    table = tmp_path / "z.dat"
+    _write_table(table, 3)
+    context = ToolContext(
+        {"metadata": {"sample_error_mode": "variance"}},
+        tmp_path / "manifest.json",
+        "renormalization",
+        "ri_job",
+        {"strategy": "external_denominator", "scheme": "ri_mom"},
+        {"target": bare, "z_factor": table},
+        {},
+        {},
+        tmp_path / "artifacts",
+        np.random.default_rng(1),
+    )
+
+    result = inspect_renormalization(context)
+
+    assert context.state["aligned_inputs"]["target"] is bare
+    assert "z_factor" not in context.state["aligned_inputs"]
+    assert result["metrics"]["target"][0]["dims"] == bare.dims
+
+
+def test_multidimensional_ri_mom_plot_selects_gpd_and_flavor_components(tmp_path: Path, monkeypatch) -> None:
+    data = EnsembleData(
+        EnsembleInfo("toy", "toy", 0.1, 0.1, 32, 32, 0.2),
+        "bootstrap",
+        [np.ones((2, 2, 3), dtype=complex) * (sample + 1j) for sample in range(4)],
+        ["gpd", "flavor", "z"],
+        {"gpd": ["H", "E"], "flavor": ["u-d", "u+d"], "z": [0.0, 0.1, 0.2]},
+        attrs={"coord_unit": "fm", "sample_error_mode": "variance", "renormalization_scheme": "ri_mom"},
+    )
+    curves = []
+    monkeypatch.setattr(_plotting, "start_plot", lambda: None)
+    monkeypatch.setattr(_plotting, "errorline", lambda x, y, **kwargs: curves.append((x, y, kwargs["label"])))
+    monkeypatch.setattr(_plotting, "hline", lambda *args, **kwargs: None)
+    monkeypatch.setattr(_plotting, "configure_plot", lambda **kwargs: None)
+    monkeypatch.setattr(_plotting, "save_figure", lambda *paths: None)
+
+    assert _plotting.render_result(data, directory=tmp_path, stem="result") == ("result", "Renormalized matrix element")
+    assert len(curves) == 8
+    assert all(len(x) == 3 and np.asarray(y).shape == (3,) for x, y, _ in curves)
+    labels = [label for _, _, label in curves]
+    assert any("gpd=H" in label and "flavor=u-d" in label and "Re" in label for label in labels)
+    assert any("gpd=E" in label and "flavor=u+d" in label and "Im" in label for label in labels)

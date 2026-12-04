@@ -1,0 +1,27 @@
+# RI'/MOM pslash matching at NLO
+
+This kernel implements the one-loop matrix coefficient used by the RI'/MOM
+`pslash` projector for the zero-skewness quark GI gamma-t GPD. It has fixed
+order NLO support only. The input quasi distribution is related to the
+light-cone distribution by `q_tilde = (I + C) q`; the default `inversion="inverse"`
+applies `(I + C)^{-1}`, while `inversion="first_order"` applies `I - C`.
+
+For full quasi-grid nodes `x_i` and source column `y=x_j`, define
+`xi=x_i/y`, `r=mu_R^2/pz_R^2`, and
+
+```text
+C_ij = alpha_s C_F/(2 pi) * (dy/|y|) *
+       [f1_ps(xi, y Pz/mu) - |y| Pz/pz_R * f2_ps(1+y Pz/pz_R (xi-1), r)]
+```
+
+for `i != j`. The diagonal is `C_jj = -sum_{i != j} C_ij`, which implements
+the discretized plus prescription and makes each full-grid column sum zero.
+The matrix is formed on the complete quasi grid before selecting requested
+output rows. `momentum_gev` and `scale_gev` are converted to lattice units as
+`p a = p[GeV] a[fm] / (hbar c)[GeV fm]`; the RI scales `mu_R` and `pz_R` are
+already specified in lattice units.
+
+The implemented support is `xi=0`, the RI'/MOM `pslash` projector, `r>1`,
+and fixed NLO. The x input grid must be uniform and must not contain `x=0`.
+The default RI parameters are `alpha_s=0.4044`, `mu_R=1.95145938007`, and
+`pz_R=pi/3` in lattice units.

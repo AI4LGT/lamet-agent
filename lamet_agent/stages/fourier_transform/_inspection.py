@@ -226,6 +226,13 @@ def prepare(context: ToolContext) -> tuple[Any, float]:
         value = value[0]
     data = bind_sample_error_mode(load_data(value), context.manifest["metadata"])
     target = str(context.manifest["metadata"]["target_observable"]).lower()
+    if target == "gpd":
+        if "gpd" in data.dims and context.params["gpd_component"] != "all":
+            data = data.at("gpd", context.params["gpd_component"])
+            data.array.attrs["gpd_component"] = context.params["gpd_component"]
+        if "flavor" in data.dims and context.params["gpd_flavor"] != "all":
+            data = data.at("flavor", context.params["gpd_flavor"])
+            data.array.attrs["gpd_flavor"] = context.params["gpd_flavor"]
     if target == "tmdwf":
         data = prepare_tmdwf_projection(data, context.params["tmdwf_projection"], context.params["negative_z"])
     if target in {"pdf", "gpd"}:
@@ -351,6 +358,12 @@ def prepare(context: ToolContext) -> tuple[Any, float]:
                 )
         else:
             partner = bind_sample_error_mode(load_data(partner_value), context.manifest["metadata"])
+            if "gpd" in partner.dims and context.params["gpd_component"] != "all":
+                partner = partner.at("gpd", context.params["gpd_component"])
+                partner.array.attrs["gpd_component"] = context.params["gpd_component"]
+            if "flavor" in partner.dims and context.params["gpd_flavor"] != "all":
+                partner = partner.at("flavor", context.params["gpd_flavor"])
+                partner.array.attrs["gpd_flavor"] = context.params["gpd_flavor"]
             if partner.attrs.get("coord_unit") != "fm":
                 raise ValueError("GPD hermitian_partner coordinates must be in fm")
             partner_source = _momentum_vector(partner, "source_momentum")

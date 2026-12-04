@@ -66,6 +66,8 @@ def run(context: ToolContext) -> dict[str, object]:
     if scheme == "hybrid":
         kernel_arguments["zs_fm"] = float(data.attrs["zs_fm"])
     kernel_arguments.update(kernel_parameters)
+    if "lattice_spacing_fm" in context.state.get("kernel_inspection", {}).get("parameters", []):
+        kernel_arguments["lattice_spacing_fm"] = float(data.ensemble.a_s)
     matrix = kernel(**kernel_arguments)
     matrix = np.asarray(matrix)
     if matrix.shape != (len(x_out), len(x_in)) or not np.all(np.isfinite(matrix)):
@@ -81,9 +83,30 @@ def run(context: ToolContext) -> dict[str, object]:
             "resummation": context.params.get("resummation", ""),
             "mu": float(context.params["mu"]),
             "kernel_parameters": json.dumps(context.params["kernel_parameters"], sort_keys=True),
-            "units": '{"values":"dimensionless","x":"dimensionless"}',
+            "units": json.dumps(
+                {
+                    **{
+                        key: value
+                        for key, value in json.loads(attrs.get("units", "{}")).items()
+                        if key in {"values", *result.dims}
+                    },
+                    "values": "dimensionless",
+                    "x": "dimensionless",
+                }
+            ),
         }
     )
+    if scheme == "ri_mom":
+        attrs.update(
+            {
+                "input_renormalization_scheme": "ri_mom",
+                "output_renormalization_scheme": "msbar",
+                "renormalization_scheme": "msbar",
+                "ri_mom_projector": "pslash",
+                "ri_mom_xi": 0.0,
+                "lattice_spacing_fm": float(kernel_arguments["lattice_spacing_fm"]),
+            }
+        )
     result = EnsembleData(
         result.ensemble,
         result.resample,
@@ -124,10 +147,8 @@ def run(context: ToolContext) -> dict[str, object]:
         (data, x_in, quasi_label),
         (result, x_out, f"light-cone, {kinematic_label}"),
     )
-    if is_even_about_zero(data):
-        base_series = tuple(
-            (*_nonnegative_x(values, list(x_values)), label) for values, x_values, label in base_series
-        )
+    if len(data.dims) == 1 and is_even_about_zero(data):
+        base_series = tuple((*_nonnegative_x(values, list(x_values)), label) for values, x_values, label in base_series)
     series = []
     start_plot()
     hline(0.0, color="black")
@@ -142,16 +163,35 @@ def run(context: ToolContext) -> dict[str, object]:
             )
         else:
             series.append((selected, x_values, label, series_color(base_index)))
-    for values, x_values, label, color in series:
+    plot_series_index = 0
+    for values, x_values, label, _ in series:
         average = values.average(sample_error_mode)
-        center = np.asarray(gvar.mean(average), dtype=float)
-        error = np.asarray(gvar.sdev(average), dtype=float)
-        plot_min = min(plot_min, float(np.min(center - error)))
-        plot_max = max(plot_max, float(np.max(center + error)))
         plotted_x.extend(float(value) for value in np.asarray(x_values, dtype=float))
-        for segment_index, indices in enumerate(grid_segments(x_values)):
-            errorband(np.asarray(x_values)[indices], average[indices], color=color,
-                      label=label if segment_index == 0 else None)
+        x_axis = values.dims.index("x")
+        average = np.moveaxis(np.asarray(average, dtype=object), x_axis, -1)
+        if average.ndim == 1:
+            components = [((), average)]
+        else:
+            components = [(index, average[index]) for index in np.ndindex(average.shape[:-1])]
+        non_x_dims = [dim for dim in values.dims if dim != "x"]
+        for index, component in components:
+            suffix = ", ".join(
+                f"{dim}={values.coords[dim][coordinate_index]}" for dim, coordinate_index in zip(non_x_dims, index)
+            )
+            component_label = f"{label}, {suffix}" if suffix else label
+            color = series_color(plot_series_index)
+            plot_series_index += 1
+            center = np.asarray(gvar.mean(component), dtype=float)
+            error = np.asarray(gvar.sdev(component), dtype=float)
+            plot_min = min(plot_min, float(np.min(center - error)))
+            plot_max = max(plot_max, float(np.max(center + error)))
+            for segment_index, indices in enumerate(grid_segments(x_values)):
+                errorband(
+                    np.asarray(x_values)[indices],
+                    component[indices],
+                    color=color,
+                    label=component_label if segment_index == 0 else None,
+                )
     configure_plot(
         xlabel=r"$x$",
         ylabel="distribution",

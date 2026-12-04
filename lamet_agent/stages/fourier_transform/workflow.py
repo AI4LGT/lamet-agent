@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import math
+import json
 from typing import Any
+
+import numpy as np
 
 from lamet_agent.agent import LlmSession, ToolContext
 from lamet_agent.parallel import FitNumericalError
@@ -11,6 +14,7 @@ from lamet_agent.ui import warning
 from lamet_agent.stages.fourier_transform._inspection import run as inspect
 from lamet_agent.stages.fourier_transform._scan import attempt, publish
 from lamet_agent.stages.fourier_transform.ask import revise
+from lamet_agent.stages.fourier_transform.physics import backus_gilbert_transform, bind_sample_error_mode, load_data
 
 
 def _attempts(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -25,9 +29,19 @@ def _attempts(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
         "smoothing_width_fm",
     )
     quality = (
-        "Q", "chi2", "dof", "chi2_dof", "logGBF", "fit_success", "error",
-        "n_observations", "n_parameters", "data_dof",
-        "sample_error_mode", "mass_gap_prior_gev", "mass_gap_lower_bound_gev",
+        "Q",
+        "chi2",
+        "dof",
+        "chi2_dof",
+        "logGBF",
+        "fit_success",
+        "error",
+        "n_observations",
+        "n_parameters",
+        "data_dof",
+        "sample_error_mode",
+        "mass_gap_prior_gev",
+        "mass_gap_lower_bound_gev",
     )
     candidates = [*result.get("range_candidates", []), *result.get("model_candidates", [])]
     for index, candidate in enumerate(candidates, start=1):
@@ -53,6 +67,54 @@ def _selected_quality(result: dict[str, Any]) -> float | None:
 
 def run(context: ToolContext, session: LlmSession) -> None:
     """Try the authored ranges, then at most the configured number of revisions."""
+    if context.params.get("method", "asymptotic_analysis") == "backus_gilbert":
+        data = bind_sample_error_mode(load_data(context.inputs["input"]), context.manifest["metadata"])
+        if str(context.manifest["metadata"]["target_observable"]).lower() == "gpd":
+            if "gpd" in data.dims and context.params["gpd_component"] != "all":
+                data = data.at("gpd", context.params["gpd_component"])
+                data.array.attrs["gpd_component"] = context.params["gpd_component"]
+            if "flavor" in data.dims and context.params["gpd_flavor"] != "all":
+                data = data.at("flavor", context.params["gpd_flavor"])
+                data.array.attrs["gpd_flavor"] = context.params["gpd_flavor"]
+            data.array.attrs["gpd_ft_semantics"] = "pr_q200_positive_z_backus_gilbert_reference"
+        grid = context.params["quasi_y_ls"]
+        x = (
+            [float(v) for v in np.linspace(float(grid["start"]), float(grid["stop"]), int(grid["num"]))]
+            if isinstance(grid, dict)
+            else [float(v) for v in grid]
+        )
+        output, diagnostics = backus_gilbert_transform(
+            data,
+            x,
+            zmax=int(context.params["zmax"]),
+            xc=float(context.params.get("xc_bg", 3.0)),
+            rho=float(context.params.get("rho", 0.001)),
+            input_imag_sign=int(context.params.get("input_imag_sign", 1)),
+        )
+        diagnostics["phase_convention"] = output.attrs["bg_phase"]
+        directory = context.artifact_directory
+        output.to_netcdf(directory / "output.nc")
+        (directory / "diagnostics").mkdir(exist_ok=True)
+        (directory / "diagnostics" / "backus_gilbert.json").write_text(json.dumps(diagnostics, indent=2))
+        context.finish(
+            output,
+            {
+                "stage_id": context.stage_id,
+                "job_id": context.job_id,
+                "result": "quasi_distribution",
+                "decisions": {
+                    "method": "backus_gilbert",
+                    "momentum_gev": output.attrs["momentum_gev"],
+                    "zmax_lattice": output.attrs["bg_zmax_lattice"],
+                    "zmax_effective_lattice": output.attrs["bg_zmax_effective_lattice"],
+                    "bg_xc": output.attrs["bg_xc"],
+                    "bg_rho": output.attrs["bg_rho"],
+                },
+                "diagnostics": diagnostics,
+                "artifacts": ["output.nc", "diagnostics/backus_gilbert.json"],
+            },
+        )
+        return
     if context.params.get("strategy") == "tmd":
         from ._tmd import run as run_tmd
 
