@@ -80,11 +80,10 @@ def _systematics_terms(value: list[object]) -> bool:
 # ruff: disable[E501]
 # fmt: off
 PARAM_RULES = (
-    Recommends("", "operation", physics="Selects a scaling fit, an explicit single-ensemble pass-through when no continuum/infinite-momentum limit is being taken, or an uncertainty budget assembled from completed central and variant distributions.", default="fit"),
-    Value("operation", Literal["fit", "systematics_budget", "not_performed"], physics="fit applies the additive scaling ansatz to resampled matched distributions; systematics_budget performs no refit and publishes statistical, component, total-systematic, and combined errors; not_performed preserves exactly one ensemble distribution without claiming a continuum or infinite-momentum extrapolation."),
+    Recommends("", "operation", physics="Selects a scaling fit or an uncertainty budget assembled from completed central and variant distributions.", default="fit"),
+    Value("operation", Literal["fit", "systematics_budget"], physics="fit applies the additive scaling ansatz to resampled matched distributions; systematics_budget performs no refit and publishes statistical, component, total-systematic, and combined errors."),
     Provides("", "fit", "operation", physics="For operation=fit, enables basis terms, x dependence, covariance, priors, physical pion mass, finite-P diagnostics, and posterior-informed resample controls used to determine h0(x)."),
     Provides("", "systematics_budget", "operation", physics="For operation=systematics_budget, enables the input-index grouping and envelope rule that convert a main result and authored variants into pointwise uncertainties."),
-    Provides("", "not_performed", "operation", physics="For operation=not_performed, publishes the sole matched distribution through the standard extrapolation stage with an explicit no-extrapolation status."),
     Recommends("fit", "x_independent_terms", physics="Bases B_t entering h=h0(x)+sum_t c_t B_t with one coefficient c_t shared across all x; h0 remains pointwise, so only the magnitude of each named correction is assumed x independent.", default=[]),
     Recommends("fit", "x_dependent_terms", physics="Bases entering h=h0(x)+sum_t c_t(x) B_t with an independent coefficient at every x, allowing cutoff, momentum, pion-mass, or finite-volume corrections to distort the distribution shape.", default=[]),
     Recommends("fit", "priors", physics="Named Gaussian overrides for h0 and correction coefficients; omitted parameters keep N(0,3^2). A common gvar string applies to every coefficient. Pointwise coefficients use the same mean and width independently at each x.", default="0.0(3.0)"),
@@ -109,8 +108,8 @@ PARAM_RULES = (
 )
 
 INPUT_RULES = (
-    Depends("", "distributions", physics="In fit mode, matched finite-parameter distributions enter the selected-basis extrapolation for h0(x); not_performed passes through one matched distribution without inferring a physical limit; in budget mode, ordered one-dimensional central and variant distributions enter an uncertainty assembly whose matching provenance is authored but not validated."),
-    List("distributions", "distribution", physics="Nonempty ordered inputs; order identifies observations in fit mode, supplies the sole input in not_performed mode, or supplies the indices referenced by systematics_groups in budget mode.", validator=_nonempty),
+    Depends("", "distributions", physics="In fit mode, matched finite-parameter distributions enter the selected-basis extrapolation for h0(x); in budget mode, ordered one-dimensional central and variant distributions enter an uncertainty assembly whose matching provenance is authored but not validated."),
+    List("distributions", "distribution", physics="Nonempty ordered inputs; order identifies observations in fit mode and supplies the indices referenced by systematics_groups in budget mode.", validator=_nonempty),
     Source("distributions.distribution", physics="Each input may reference an upstream job or external file; all require x and resamples, while fit inputs additionally require ensemble kinematics and matching provenance. Fit propagation truncates to the smallest sample count and pairs equal sample indices, so compatible replica ordering is authored rather than validated."),
 )
 
@@ -137,14 +136,6 @@ SYSTEMATICS_RULES = (
 
 def check_extrapolation_relations(context: CheckContext) -> Issue | None:
     physics = "Extrapolation terms, ranges, priors, and model policy form one closed authored fit contract."
-    if context.params["operation"] == "not_performed":
-        if len(context.inputs.get("distributions", [])) != 1:
-            return Issue(
-                "distributions",
-                "not_performed requires exactly one distribution",
-                "A single-ensemble pass-through cannot stand in for a multi-ensemble extrapolation.",
-            )
-        return None
     if context.params["operation"] == "systematics_budget":
         groups = context.params["systematics_groups"]
         count = len(context.inputs.get("distributions", []))

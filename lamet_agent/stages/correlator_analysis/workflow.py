@@ -283,6 +283,32 @@ def run(context: ToolContext, session: LlmSession) -> None:
                 summary_values[f"{gpd}_{flavor}_z0_re_sdev"] = float(gv.sdev(value_re))
                 summary_values[f"{gpd}_{flavor}_z0_im_mean"] = float(gv.mean(value_im))
                 summary_values[f"{gpd}_{flavor}_z0_im_sdev"] = float(gv.sdev(value_im))
+        from lamet_agent.plotting import configure_plot, errorline, save_figure, series_color, start_plot
+
+        plot_artifacts = []
+        for component, center in (("real", center_real), ("imag", center_imag)):
+            start_plot()
+            series_index = 0
+            for gpd_index, gpd in enumerate(output.coords["gpd"]):
+                for flavor_index, flavor in enumerate(output.coords["flavor"]):
+                    errorline(
+                        output.coords["z"],
+                        center[gpd_index, flavor_index],
+                        color=series_color(series_index),
+                        label=f"{gpd}, {flavor}",
+                    )
+                    series_index += 1
+            configure_plot(
+                xlabel=r"$z\,[\mathrm{fm}]$",
+                ylabel=f"{component.capitalize()} GPD matrix element",
+                legend=True,
+            )
+            stem = f"gpd_decomposition_{component}"
+            save_figure(
+                context.artifact_directory / "plots" / f"{stem}.pdf",
+                context.artifact_directory / "plots" / f"{stem}.svg",
+            )
+            plot_artifacts.extend((f"plots/{stem}.pdf", f"plots/{stem}.svg"))
         context.state["correlator_result"] = output
         context.finish(
             output,
@@ -317,7 +343,7 @@ def run(context: ToolContext, session: LlmSession) -> None:
                     "phase_correction": bool(context.params.get("i_phase_correction", False)),
                     "sample_error_mode": context.manifest["metadata"]["sample_error_mode"],
                 },
-                "artifacts": ["output.nc"],
+                "artifacts": ["output.nc", *plot_artifacts],
             },
         )
         return

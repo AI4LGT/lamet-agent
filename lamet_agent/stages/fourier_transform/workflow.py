@@ -96,6 +96,29 @@ def run(context: ToolContext, session: LlmSession) -> None:
         output.to_netcdf(directory / "output.nc")
         (directory / "diagnostics").mkdir(exist_ok=True)
         (directory / "diagnostics" / "backus_gilbert.json").write_text(json.dumps(diagnostics, indent=2))
+        from lamet_agent.plotting import configure_plot, errorband, save_figure, series_color, start_plot
+
+        sample_error_mode = str(context.manifest["metadata"]["sample_error_mode"])
+        plot_values = np.moveaxis(
+            np.asarray(output.real.average(sample_error_mode), dtype=object),
+            output.dims.index("x"),
+            -1,
+        )
+        plot_dimensions = [dimension for dimension in output.dims if dimension != "x"]
+        start_plot()
+        for series_index, index in enumerate(np.ndindex(plot_values.shape[:-1])):
+            label = ", ".join(
+                f"{dimension}={output.coords[dimension][coordinate_index]}"
+                for dimension, coordinate_index in zip(plot_dimensions, index)
+            )
+            errorband(
+                output.coords["x"],
+                plot_values[index],
+                color=series_color(series_index),
+                label=label or str(output.name or context.job_id),
+            )
+        configure_plot(xlabel=r"$x$", ylabel="BG quasi-distribution", legend=True)
+        save_figure(directory / "plots" / "output_xdep.pdf")
         context.finish(
             output,
             {
@@ -111,7 +134,7 @@ def run(context: ToolContext, session: LlmSession) -> None:
                     "bg_rho": output.attrs["bg_rho"],
                 },
                 "diagnostics": diagnostics,
-                "artifacts": ["output.nc", "diagnostics/backus_gilbert.json"],
+                "artifacts": ["output.nc", "diagnostics/backus_gilbert.json", "plots/output_xdep.pdf"],
             },
         )
         return

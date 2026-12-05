@@ -162,18 +162,13 @@ def _point_quality(candidate: dict[str, object], x: float, quantity: str) -> obj
 
 def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_directory: Path) -> Path:
     fit_records = [record for record in records if record.summary.get("result") == "physical_distribution"]
-    passthrough_records = [
-        record for record in records if record.summary.get("result") == "single_ensemble_passthrough"
-    ]
     budget_records = [record for record in records if record.summary.get("result") == "systematics_budget"]
     lines = [
         "# Extrapolation Stage Report",
         "",
         ("Fit jobs use authored lattice-spacing, finite-momentum, chiral, and finite-volume "
-         "bases and publish the fitted intercept $h_0(x)$. A `not_performed` job instead "
-         "passes through one ensemble and does not claim a continuum/infinite-momentum limit. "
-         "For fit jobs, the reported limit is exactly the intercept of the selected ansatz, "
-         "not an additional post-fit physics correction."),
+         "bases and publish the fitted intercept $h_0(x)$. The reported limit is exactly the "
+         "intercept of the selected ansatz, not an additional post-fit physics correction."),
         "",
         "## Method",
         "",
@@ -234,26 +229,6 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
             ),
         ]
     )
-    for record in passthrough_records:
-        lines.extend(
-            [
-                "",
-                f"## `{record.job_id}`: extrapolation not performed",
-                "",
-                ("This job contains one ensemble only. It passes the matched distribution through with its samples "
-                 "unchanged and does not claim a continuum or infinite-momentum limit."),
-                "",
-                "| status | ensemble count | reason |",
-                "|---|---:|---|",
-                "| `not_performed` | 1 | `single_ensemble_no_continuum_or_infinite_momentum_limit` |",
-                "",
-                describe_grid(record.output.coords["x"]),
-                "",
-                "| job | artifact |",
-                "|---|---|",
-                *artifact_rows(record, artifact_directory),
-            ]
-        )
     for record in fit_records:
         attrs = dict(output_attrs(record))
         raw_terms = attrs.get("extrapolation_terms", "")
