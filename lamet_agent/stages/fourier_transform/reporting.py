@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
-from numbers import Real
 from pathlib import Path
 
 from lamet_agent.stages._reporting import (
@@ -13,30 +11,11 @@ from lamet_agent.stages._reporting import (
     describe_grid,
     figure_lines,
     format_value,
+    kinematic_series_label,
     output_attrs,
     stage_overlay_lines,
     write_report,
 )
-
-
-def _momentum_series_label(record: StageReportRecord) -> str | None:
-    value = output_attrs(record).get("momentum_gev")
-    if isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(float(value)):
-        return rf"$P_z={round(float(value), 2):g}\,\mathrm{{GeV}}$"
-    return None
-
-
-def _spacing_series_label(record: StageReportRecord) -> str | None:
-    ensemble = getattr(record.output, "ensemble", None)
-    spacing = getattr(ensemble, "a_s", None)
-    if (
-        isinstance(spacing, Real)
-        and not isinstance(spacing, bool)
-        and math.isfinite(float(spacing))
-        and float(spacing) > 0
-    ):
-        return rf"$a={float(spacing):.4g}\,\mathrm{{fm}}$"
-    return None
 
 
 def _variation_series_label(record: StageReportRecord) -> str | None:
@@ -51,11 +30,15 @@ def _variation_series_label(record: StageReportRecord) -> str | None:
 
 
 def _combined_series_label(record: StageReportRecord) -> str:
+    attrs = output_attrs(record)
     parts = [
         label
         for label in (
-            _momentum_series_label(record),
-            _spacing_series_label(record),
+            kinematic_series_label(
+                attrs,
+                spacing_fm=getattr(getattr(record.output, "ensemble", None), "a_s", None),
+                fallback="",
+            ),
             _variation_series_label(record),
         )
         if label
@@ -65,16 +48,25 @@ def _combined_series_label(record: StageReportRecord) -> str:
 
 _TAIL_FORMULA = r"""
 The fitted long-distance branch is used only away from the origin and is
-connected to the measured/interpolated branch before the transform.  For the
+connected to the measured/interpolated branch before the transform.
+The total physical mass gap has default prior 0.5 +/- 0.3 GeV and is strictly
+positive. Its exponential envelope automatically damps long-distance
+oscillation amplitudes; it does not eliminate oscillatory phases or guarantee
+pointwise monotonicity. No monotonic-range or matrix-element positivity filter
+is required. Candidate windows use effective |z|min >= 0.5 fm and
+N_observations > N_parameters, followed by the Q/logGBF selection rule.
+
+For the
 selected observable/hadron channel, the GI/CG LA/NLA ansatz is
 
 $$
 h(z)=\left[A_2e^{i\phi_2\operatorname{sgn}z}
 +\frac{A'_2e^{i\phi'_2\operatorname{sgn}z}}{|z|}\right]
-e^{-\Lambda |z|/(\hbar c)},
+e^{-(\Lambda+\Lambda_0)|z|/(\hbar c)},
 $$
 
-where the primed term is omitted at LA.  The CG family divides the selected
+where the primed term is omitted at LA and $\Lambda_0$ is the authored
+`Lambda0_gev` offset. The CG family divides the selected
 base family by the fitted power $(|z|/1\,\mathrm{fm})^n$.  The algebraic
 coordinate is therefore the numerical input coordinate in fm; only momentum
 phases and the exponential decay use $\hbar c$.  The
@@ -86,15 +78,17 @@ channel-specific base structures are:
 * DA: two ordered meson endpoints, with pion-only isospin constraints;
 * GPD: the hadron-dependent non-forward endpoint structures.
 
-The pion valence-PDF branch uses its dedicated two-endpoint form
+For the real unpolarized pion valence GPD at $\xi=0$, the initial and final
+longitudinal frequencies coincide. Each transfer has its own fitted amplitudes
+and phase. This channel and the pion valence PDF use the same two-endpoint form
 
 $$
 h(z)=\left[A_2+2A_1\cos\left(\phi_1-\frac{P_z|z|}{\hbar c}\right)
  +\frac{1}{|z|}\left(A'_2+2A'_1\cos\left(\phi'_1-\frac{P_z|z|}{\hbar c}\right)\right)\right]
-e^{-\Lambda |z|/(\hbar c)},
+e^{-(\Lambda+\Lambda_0)|z|/(\hbar c)},
 $$
 
-with the CG power applied afterward.  GPD tails use the endpoint structures
+with the CG power applied afterward. Other GPD tails use the endpoint structures
 selected by the hadron and the paired-flow convention.  Thus the parameter
 names are model- and observable-dependent; short-distance data are never
 replaced by the asymptotic ansatz.
@@ -200,6 +194,61 @@ def _range_records(record: StageReportRecord) -> list[dict[str, object]]:
 
 
 def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_directory: Path) -> Path:
+    bg_records = tuple(record for record in records if record.params.get("method") == "backus_gilbert")
+    if bg_records:
+        ordinary_records = tuple(record for record in records if record.params.get("method") != "backus_gilbert")
+        if ordinary_records:
+            lines = write_stage_report(records=ordinary_records, artifact_directory=artifact_directory).read_text(
+                encoding="utf-8"
+            ).splitlines()
+            lines.extend(["", "## Backus-Gilbert Jobs", ""])
+        else:
+            lines = [
+                "# Fourier Transform Stage Report",
+                "",
+                "Backus-Gilbert jobs reconstruct directly from measured coordinate-space samples. The Ioffe phase is "
+                "dimensionless, nu = Pz[GeV] z[fm] / hbarc; the input momentum and coordinate provenance are retained.",
+                "",
+                "| job | method | Pz [GeV] | zmax requested / used [a] | x points | z points | "
+                "mean resolution spread | max resolution spread |",
+                "|---|---|---:|---:|---:|---:|---:|---:|",
+            ]
+        if ordinary_records:
+            lines.extend(
+                [
+                    "| job | method | Pz [GeV] | zmax requested / used [a] | x points | z points | "
+                    "mean resolution spread | max resolution spread |",
+                    "|---|---|---:|---:|---:|---:|---:|---:|",
+                ]
+            )
+        for record in bg_records:
+            attrs = output_attrs(record)
+            diagnostics = record.summary.get("diagnostics", {})
+            lines.append(
+                f"| `{record.job_id}` | `{attrs.get('fourier_strategy')}` | "
+                f"{format_value(attrs.get('momentum_gev'))} | "
+                f"{format_value(diagnostics.get('zmax_lattice'))} / "
+                f"{format_value(diagnostics.get('zmax_effective_lattice'))} | "
+                f"{format_value(diagnostics.get('n_x'))} | "
+                f"{format_value(diagnostics.get('n_z'))} | "
+                f"{format_value(diagnostics.get('resolution_spread_mean'))} | "
+                f"{format_value(diagnostics.get('resolution_spread_max'))} |"
+            )
+        lines.extend(
+            [
+                "",
+                "Resolution spreads are computed from the unregularized BG penalty moments using the regularized, "
+                "normalized coefficients; they are numerical diagnostics, not a physics uncertainty estimate.",
+                "",
+                "## Artifacts",
+                "",
+                "| job | artifact |",
+                "|---|---|",
+            ]
+        )
+        for record in bg_records:
+            lines.extend(artifact_rows(record, artifact_directory))
+        return write_report(artifact_directory, lines)
     if any(record.params.get("strategy") == "tmd" for record in records):
         lines = [
             "# TMD Fourier Transform Stage Report",
@@ -209,7 +258,8 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
             "requires both fitted input channels. The PDF "
             "uses x and a linear taper. The longitudinal physical displacement includes the off-axis "
             "direction; the ensemble lattice spacing is unchanged. Each statistical replica is transformed "
-            "without resampling. Flavor normalization is applied by matching.",
+            "without resampling. Flavor normalization is applied by matching. These direct/tapered "
+            "transforms do not fit a mass gap and do not implement prior-damped tail extrapolation.",
             "",
             "| job | observable | bT [fm] | P [GeV] | method | projection | sector | samples |",
             "|---|---|---:|---:|---|---|---|---:|",
@@ -242,6 +292,9 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
         "### Fourier Transform and Projection",
         "",
         _TRANSFORM_FORMULA,
+        "",
+        "The fitted sample_error_mode is recorded in each candidate diagnostic; "
+        "variance uses diagonal weights and covariance retains correlations.",
         "",
         "## Job Summary",
         "",

@@ -1,0 +1,248 @@
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from lamet_agent.data import EnsembleData
+from lamet_agent.kernels import load_kernel, matching_kernel_id
+from lamet_agent.stages._reporting import StageReportRecord
+from lamet_agent.stages.matching._inspection import _context_kernel_parameters
+from lamet_agent.stages.matching.contract import _kernel_parameter_issues
+from lamet_agent.stages.matching.reporting import _diagnostics, write_stage_report
+
+
+KERNEL_ID = "quark_gpd_gi_gt_ri_mom_nlo"
+
+
+def _attrs(**overrides):
+    return {
+        "parton": "quark",
+        "target_observable": "gpd",
+        "gfix": "gi",
+        "kernel_operator": "gt",
+        "renormalization_scheme": "ri_mom",
+        "xi": 0.0,
+        **overrides,
+    }
+
+
+def _kernel_args():
+    return {
+        "momentum_gev": 1.2,
+        "scale_gev": 2.0,
+        "lattice_spacing_fm": 0.094,
+        "alpha_s": 0.4044,
+        "mu_r_lattice": 1.95145938007,
+        "pz_r_lattice": 1.0471975512,
+    }
+
+
+def test_resolver_selects_ri_mom_kernel_from_scheme():
+    assert matching_kernel_id(_attrs(), order="nlo") == KERNEL_ID
+
+
+@pytest.mark.parametrize(("order", "resummation"), [("nnlo", ""), ("nlo", "rgr")])
+def test_resolver_rejects_unsupported_ri_mom_order_and_resummation(order, resummation):
+    with pytest.raises(ValueError, match="RI/MOM GPD matching supports"):
+        matching_kernel_id(_attrs(), order=order, resummation=resummation)
+
+
+@pytest.mark.parametrize(
+    "attrs",
+    [
+        _attrs(xi=0.1),
+        _attrs(target_observable="pdf"),
+        _attrs(gfix="cg"),
+        _attrs(kernel_operator="g0"),
+    ],
+)
+def test_resolver_rejects_ri_mom_outside_zero_xi_gpd_support(attrs):
+    with pytest.raises(ValueError, match="quark GI gamma-t inputs at xi=0 only"):
+        matching_kernel_id(attrs, order="nlo")
+
+
+def test_full_grid_plus_prescription_is_kept_before_output_row_selection():
+    kernel = load_kernel(KERNEL_ID)
+    x_in = np.linspace(-1.0, 1.0, 40)
+    args = _kernel_args()
+    full_inverse = kernel(x_in, x_in, **args)
+    selected_x = x_in[7:33]
+    selected = kernel(selected_x, x_in, **args)
+    np.testing.assert_allclose(selected, full_inverse[7:33], rtol=0.0, atol=1e-13)
+
+    matching = np.linalg.inv(full_inverse)
+    np.testing.assert_allclose(matching.sum(axis=0), np.ones(len(x_in)), rtol=0.0, atol=2e-12)
+
+
+def test_first_order_is_i_minus_c_and_scale_is_converted_from_gev_and_fm():
+    kernel = load_kernel(KERNEL_ID)
+    x = np.linspace(-1.0, 1.0, 40)
+    inverse = kernel(x, x, **_kernel_args())
+    first_order = kernel(x, x, inversion="first_order", **_kernel_args())
+    matching = np.linalg.inv(inverse)
+    np.testing.assert_allclose(first_order, 2.0 * np.eye(len(x)) - matching, rtol=0.0, atol=2e-12)
+
+    changed = kernel(x, x, scale_gev=4.0, **{k: v for k, v in _kernel_args().items() if k != "scale_gev"})
+    assert not np.allclose(inverse, changed)
+
+
+def test_grid_and_ri_scale_domain_are_enforced():
+    kernel = load_kernel(KERNEL_ID)
+    with pytest.raises(ValueError, match="x=0"):
+        kernel(np.array([-1.0, 0.0, 1.0]), np.array([-1.0, 0.0, 1.0]), **_kernel_args())
+    with pytest.raises(ValueError, match="r=.*> 1"):
+        kernel(
+            np.array([-1.0, 1.0]),
+            np.array([-1.0, 1.0]),
+            mu_r_lattice=0.5,
+            pz_r_lattice=1.0,
+            **{k: v for k, v in _kernel_args().items() if k not in {"mu_r_lattice", "pz_r_lattice"}},
+        )
+    with pytest.raises(ValueError, match="strictly increasing"):
+        kernel(np.array([-1.0, 1.0]), np.array([1.0, -1.0]), **_kernel_args())
+
+
+def test_ri_mom_inspection_does_not_inject_skewness():
+    zero_xi = SimpleNamespace(attrs={"target_observable": "gpd", "xi": 0.0})
+    assert _context_kernel_parameters(zero_xi, KERNEL_ID, {}) == {}
+    assert _context_kernel_parameters(zero_xi, KERNEL_ID, {"skewness": 0.0}) == {}
+    assert _context_kernel_parameters(zero_xi, KERNEL_ID, {"skewness": 0.1}) == {}
+
+
+def test_kernel_uses_the_existing_signature_contract():
+    kernel = load_kernel(KERNEL_ID)
+    parameters = {
+        "alpha_s": 0.4044,
+        "mu_r_lattice": 1.95145938007,
+        "pz_r_lattice": 1.0471975512,
+        "inversion": "first_order",
+        "lattice_spacing_fm": 0.094,
+    }
+    assert not _kernel_parameter_issues(kernel, parameters)
+
+
+def test_gpd_multidimensional_output_is_reported_without_collapsing_components(tmp_path):
+    x = np.linspace(-1.0, 1.0, 8)
+    values = np.ones((2, 2, 1, len(x)))
+    attrs = {
+        "kernel_id": KERNEL_ID,
+        "renormalization_scheme": "ri_mom",
+        "output_renormalization_scheme": "msbar",
+        "momentum_gev": 1.2,
+        "xi": 0.0,
+        "target_observable": "gpd",
+        "source_component": "re",
+        "output_component": "re",
+        "sample_error_mode": "variance",
+    }
+    quasi = EnsembleData(
+        None,
+        "bootstrap",
+        list(values),
+        ["gpd", "flavor", "x"],
+        {"gpd": ["H", "E"], "flavor": ["u-d"], "x": list(x)},
+        attrs=attrs,
+    )
+    matched_attrs = dict(attrs) | {
+        "renormalization_scheme": "msbar",
+        "input_renormalization_scheme": "ri_mom",
+        "matching": "RI'/MOM pslash NLO",
+    }
+    matched = EnsembleData(
+        None,
+        "bootstrap",
+        list(values),
+        ["gpd", "flavor", "x"],
+        {"gpd": ["H", "E"], "flavor": ["u-d"], "x": list(x)},
+        attrs=matched_attrs,
+    )
+    item = StageReportRecord(
+        "gpd_match",
+        {"mu": 2.0, "order": "nlo", "kernel_parameters": {}},
+        {"quasi": quasi},
+        matched,
+        {"artifacts": []},
+        tmp_path,
+    )
+
+    assert _diagnostics(item) == (None, None, None)
+    text = write_stage_report(records=(item,), artifact_directory=tmp_path).read_text(encoding="utf-8")
+    assert "RI'/MOM pslash projector" in text
+    assert "input renormalization scheme | `ri_mom`" in text
+    assert "output renormalization scheme | `msbar`" in text
+    assert "quasi partial integral | matched partial integral" in text
+    assert "| n/a | n/a | n/a |" in text
+
+
+def test_matching_plot_slices_gpd_flavor_and_preserves_non_x_units(tmp_path, monkeypatch):
+    from lamet_agent.agent import ToolContext
+    from lamet_agent.stages.matching import _apply
+
+    x = [-0.75, -0.25, 0.25, 0.75]
+    values = np.arange(2 * 2 * 2 * len(x), dtype=float).reshape(2, 2, 2, len(x))
+    quasi = EnsembleData(
+        None,
+        "bootstrap",
+        list(values),
+        ["gpd", "flavor", "x"],
+        {"gpd": ["H", "E"], "flavor": ["u-d", "u+d"], "x": x},
+        attrs={
+            "renormalization_scheme": "ratio",
+            "momentum_gev": 1.2,
+            "target_observable": "gpd",
+            "source_component": "re",
+            "output_component": "re",
+            "sample_error_mode": "variance",
+            "units": json.dumps(
+                {
+                    "values": "dimensionless",
+                    "gpd": "dimensionless",
+                    "flavor": "dimensionless",
+                    "x": "dimensionless",
+                    "z": "fm",
+                }
+            ),
+        },
+        name="gpd_h_e",
+    )
+    curves = []
+    monkeypatch.setattr(_apply, "start_plot", lambda: None)
+    monkeypatch.setattr(_apply, "hline", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        _apply, "errorband", lambda x_values, y_values, **kwargs: curves.append((kwargs["label"], x_values, y_values))
+    )
+    monkeypatch.setattr(_apply, "configure_plot", lambda **kwargs: None)
+    monkeypatch.setattr(_apply, "save_figure", lambda *paths: None)
+    context = ToolContext(
+        {"metadata": {"sample_error_mode": "variance"}},
+        tmp_path / "manifest.json",
+        "matching",
+        "gpd_match",
+        {"kernel_id": "identity", "order": "nlo", "resummation": "", "mu": 2.0, "lc_x_ls": x, "kernel_parameters": {}},
+        {},
+        {},
+        {"kernel": lambda x_out, x_in, *, momentum_gev, scale_gev: np.eye(len(x_out), len(x_in)), "quasi": quasi},
+        tmp_path,
+        np.random.default_rng(1),
+    )
+
+    def finish(output, summary):
+        context.output = output
+        context.summary = summary
+
+    context.finish = finish
+
+    _apply.run(context)
+
+    assert len(curves) == 8
+    assert all(
+        np.asarray(x_values).shape == (len(x),) and np.asarray(y_values).shape == (len(x),)
+        for _, x_values, y_values in curves
+    )
+    assert any("gpd=H" in label and "flavor=u-d" in label for label, _, _ in curves)
+    assert any("gpd=E" in label and "flavor=u+d" in label for label, _, _ in curves)
+    units = json.loads(context.output.attrs["units"])
+    assert units == {"values": "dimensionless", "gpd": "dimensionless", "flavor": "dimensionless", "x": "dimensionless"}

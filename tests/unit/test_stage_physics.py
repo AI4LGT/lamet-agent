@@ -972,7 +972,7 @@ def test_correlator_dataset_key_groups_nstate_and_prior_on_one_window() -> None:
 
     shared = {
         "method": "lsqfit",
-        "fit_scope": ["3pt_ratio"],
+        "fit_scope": ["3pt_over_2pt"],
         "window": {"tmin": 3, "tmax": 8, "tau_min": 2},
         "tsep_values": [8],
     }
@@ -991,12 +991,18 @@ def test_correlator_dataset_key_groups_nstate_and_prior_on_one_window() -> None:
         "nstate": 1,
         "prior_width": 1.0,
         **shared,
-        "fit_scope": ["3pt_ratio"],
+        "fit_scope": ["3pt_over_2pt"],
     }
     grouped = models_on_dataset([anchor, same_dataset, other_window, other_scope], anchor)
     assert [candidate["id"] for candidate in grouped] == ["matrix_001", "matrix_002"]
     assert dataset_key(anchor) == dataset_key(same_dataset)
     assert dataset_key(anchor) != dataset_key(other_window)
+    different_final = {
+        **anchor, "window": {**anchor["window"], "pt2_by_state": {
+            "initial": {"tmin": 3, "tmax": 8}, "final": {"tmin": 5, "tmax": 10},
+        }},
+    }
+    assert dataset_key(anchor) != dataset_key(different_final)
     assert dataset_key(anchor) != dataset_key(other_scope)
     joint_a = {**anchor, "fit_scope": ["2pt+3pt"]}
     joint_b = {**reordered_joint, "fit_scope": ["3pt+2pt"]}
@@ -1068,18 +1074,22 @@ def test_combine_matrix_samples_weights_per_sample_and_skips_failed_siblings() -
 
 
 def test_matrix_element_prior_keeps_original_inactive_component_parameters() -> None:
-    prior = matrix_element_prior(2, form="Breit", scope="3pt_ratio", components=("re",), width_scale=1.0)
+    prior = matrix_element_prior(2, form="Breit", scope="3pt_over_2pt", components=("re",), width_scale=1.0)
     assert "O00_im" in prior and "O01_im" in prior and "O11_im" in prior
     assert float(prior["O00_im"].mean) == 1.0
     assert "log(E0)" in prior
     assert float(prior["E0"].mean) > 0.0
 
+    gpd = matrix_element_prior(2, form="Breit", scope="3pt_over_2pt", components=("re",),
+                               width_scale=1.0, target_observable="gpd")
+    assert "O00_re" in gpd and "O00_im" not in gpd
+
 
 def test_matrix_element_prior_unions_per_atom_state_counts() -> None:
     two_plus_one = matrix_element_prior(
-        {"2pt": 2, "3pt_ratio": 1},
+        {"2pt": 2, "3pt_over_2pt": 1},
         form="Breit",
-        scope=("2pt", "3pt_ratio"),
+        scope=("2pt", "3pt_over_2pt"),
         components=("re",),
         width_scale=1.0,
     )
@@ -1088,9 +1098,9 @@ def test_matrix_element_prior_unions_per_atom_state_counts() -> None:
     assert "O01_re" not in two_plus_one and "O11_re" not in two_plus_one
 
     one_plus_two = matrix_element_prior(
-        {"2pt": 1, "3pt_ratio": 2},
+        {"2pt": 1, "3pt_over_2pt": 2},
         form="Breit",
-        scope=("2pt", "3pt_ratio"),
+        scope=("2pt", "3pt_over_2pt"),
         components=("re",),
         width_scale=1.0,
     )
@@ -1896,7 +1906,11 @@ def test_native_matrix_element_fit_supports_composable_scopes(fit_scope: list[st
         assert tuning["n_failed_samples"] == 0
 
 
-def test_native_nonbreit_fit_uses_distinct_source_and_sink_spectra() -> None:
+@pytest.mark.parametrize("state_windows", [
+    None,
+    {"initial": {"tmin": 3, "tmax": 8}, "final": {"tmin": 4, "tmax": 10}},
+])
+def test_native_nonbreit_fit_uses_distinct_source_and_sink_spectra(state_windows) -> None:
     ensemble = EnsembleInfo("toy", "toy", 0.1, 0.1, 32, 32, 0.2)
     times = np.arange(16)
     tseps = np.asarray([8, 10])
@@ -1961,13 +1975,14 @@ def test_native_nonbreit_fit_uses_distinct_source_and_sink_spectra() -> None:
     result, diagnostics = fit_matrix_element_samples(
         {"initial": initial_data, "final": final_data, "three_point": three_point_data},
         fitting_form="NonBreit",
-        fit_scope=["2pt+3pt_ratio"],
+        fit_scope=["2pt+3pt_over_2pt"],
         components="real",
         tmin=3,
         tmax=8,
+        pt2_windows_by_state=state_windows,
         tsep_values=tseps.tolist(),
         tau_min=2,
-        n_states=1,
+        n_states={"2pt": 1, "3pt_over_2pt": 1},
         prior_width=1.0,
         correlator_rescale=1.0,
         svdcut=1e-8,
@@ -2358,7 +2373,8 @@ def test_nla_tail_fit_recovers_a_complex_toy() -> None:
         values + rng.normal(0.0, 2e-4, values.shape) + 1j * rng.normal(0.0, 2e-4, values.shape) for _ in range(32)
     ]
     data = EnsembleData(
-        None, "bootstrap", samples, ["z"], {"z": z.tolist()}, attrs={"coord_unit": "fm", "hadron": "proton"}
+        None, "bootstrap", samples, ["z"], {"z": z.tolist()},
+        attrs={"sample_error_mode": "covariance", "coord_unit": "fm", "hadron": "proton"}
     )
     fitted, diagnostics = fit_tail_parameters(
         data,
@@ -2397,7 +2413,7 @@ def test_da_tail_uses_two_endpoint_phases_and_light_light_alias() -> None:
         samples,
         ["z"],
         {"z": z.tolist()},
-        attrs={"coord_unit": "fm", "momentum_gev": 2.0, "hadron": "pion"},
+        attrs={"sample_error_mode": "covariance", "coord_unit": "fm", "momentum_gev": 2.0, "hadron": "pion"},
     )
     fitted, diagnostics = fit_tail_parameters(
         data,
@@ -2844,6 +2860,7 @@ def test_native_fourier_scan_fits_and_transforms_with_one_parallel_entry(monkeyp
         ["z"],
         {"z": z.tolist()},
         attrs={
+            "sample_error_mode": "covariance",
             "coord_unit": "fm",
             "momentum_gev": 2.0,
             "hadron": "proton",
@@ -2912,7 +2929,7 @@ def test_native_fourier_scan_fits_and_transforms_with_one_parallel_entry(monkeyp
 def test_fourier_scan_plot_draws_extrapolation_only_from_selected_zmin(monkeypatch, tmp_path) -> None:
     import lamet_agent.stages.fourier_transform._scan as tool
 
-    z = [-0.3, -0.2, -0.1, 0.0, 0.1, 0.2, 0.3, 0.4]
+    z = (np.arange(-7, 9) / 10).tolist()
     source = EnsembleData(
         _ensemble(0.1),
         "bootstrap",
@@ -2933,8 +2950,8 @@ def test_fourier_scan_plot_draws_extrapolation_only_from_selected_zmin(monkeypat
     candidate = {
         "label": "gi_nla_NLA_w1_linear_0p1",
         "model_id": "gi_nla",
-        "z_min_fm": 0.2,
-        "z_max_fm": 0.3,
+        "z_min_fm": 0.6,
+        "z_max_fm": 0.7,
         "order": "NLA",
         "prior_width": 1.0,
         "smoothing_method": "linear",
@@ -2948,7 +2965,7 @@ def test_fourier_scan_plot_draws_extrapolation_only_from_selected_zmin(monkeypat
     }
     result = {
         "data": output,
-        "selected_range": {"model_id": "gi_nla", "z_min_fm": 0.2, "z_max_fm": 0.3},
+        "selected_range": {"model_id": "gi_nla", "z_min_fm": 0.6, "z_max_fm": 0.7},
         "model_candidates": [candidate],
         "weights": [1.0],
         "selected_labels": [candidate["label"]],
@@ -2971,10 +2988,10 @@ def test_fourier_scan_plot_draws_extrapolation_only_from_selected_zmin(monkeypat
         "quasi_y_ls": [-0.5, 0.0, 0.5],
         "transform": {"phase_sign": 1, "x_shift": 0.0, "prefactor": "pz_over_2pi"},
         "tail_models": ["gi_nla"],
-        "zmin_fm": [0.2],
+        "zmin_fm": [0.6],
         "tail_window_step_offset": 0,
-        "zmax_fm": [0.3],
-        "zmax_ext_fm": 0.4,
+        "zmax_fm": [0.7],
+        "zmax_ext_fm": 0.8,
         "smooth": "linear",
         "scheme_scan": {
             "order": ["NLA"],
@@ -3019,17 +3036,18 @@ def test_fourier_scan_plot_draws_extrapolation_only_from_selected_zmin(monkeypat
     assert context.summary["diagnostics"]["fallback_no_q_passing"] is True
 
     scale = 2.0 / HBAR_C_GEV_FM
-    input_curves = [x for label, x in plotted if label == "input"]
-    extrapolation_curves = [x for label, x in plotted if label == "extrapolation"]
+    kinematics = r"$P=2.00\,\mathrm{GeV}$, $a=0.10\,\mathrm{fm}$"
+    input_curves = [x for label, x in plotted if label == f"input, {kinematics}"]
+    extrapolation_curves = [x for label, x in plotted if label == f"extrapolation, {kinematics}"]
     assert len(input_curves) == 2
     assert len(extrapolation_curves) == 2
     for coordinates in input_curves:
-        np.testing.assert_allclose(coordinates, np.asarray([0.0, 0.1, 0.2, 0.3, 0.4]) * scale)
+        np.testing.assert_allclose(coordinates, (np.arange(9) / 10) * scale)
         assert all(value >= -1e-12 for value in coordinates)
     for coordinates in extrapolation_curves:
-        np.testing.assert_allclose(coordinates, np.asarray([0.2, 0.3, 0.4]) * scale)
+        np.testing.assert_allclose(coordinates, np.asarray([0.6, 0.7, 0.8]) * scale)
         assert all(value >= -1e-12 for value in coordinates)
-    np.testing.assert_allclose([value for value, _ in boundaries], np.asarray([0.2, 0.3, 0.2, 0.3]) * scale)
+    np.testing.assert_allclose([value for value, _ in boundaries], np.asarray([0.6, 0.7, 0.6, 0.7]) * scale)
     assert all(item == {"color": "black", "linestyle": "dashed"} for _, item in boundaries)
     assert [item["xlabel"] for item in configured[-2:]] == [r"$\lambda = zP^z$", r"$\lambda = zP^z$"]
     assert configured[0]["xlabel"] == r"$x$"
@@ -3044,9 +3062,9 @@ def test_fourier_inspection_shifts_by_measured_z_intervals(tmp_path: Path, step_
     data = EnsembleData(
         _ensemble(0.1),
         "bootstrap",
-        [np.ones(11), np.ones(11)],
+        [np.ones(19), np.ones(19)],
         ["z"],
-        {"z": (np.arange(-5, 6) * step_fm).tolist()},
+        {"z": (np.arange(-9, 10) * step_fm).tolist()},
         attrs={
             "hadron": "pion",
             "coord_unit": "fm",
@@ -3060,14 +3078,14 @@ def test_fourier_inspection_shifts_by_measured_z_intervals(tmp_path: Path, step_
     data.to_netcdf(source)
     data = EnsembleData.from_netcdf(source)
     context = ToolContext(
-        {"metadata": {"target_observable": "pdf", "parton": "quark"}},
+        {"metadata": {"sample_error_mode": "covariance", "target_observable": "pdf", "parton": "quark"}},
         Path("manifest.json"),
         "fourier_transform",
         "offset",
         {
-            "zmin_fm": [2 * step_fm],
-            "zmax_fm": [4 * step_fm],
-            "zmax_ext_fm": 5 * step_fm,
+            "zmin_fm": [6 * step_fm],
+            "zmax_fm": [8 * step_fm],
+            "zmax_ext_fm": 9 * step_fm,
             "tail_window_step_offset": offset,
             "scheme_scan": {"sector": "full"},
         },
@@ -3082,7 +3100,7 @@ def test_fourier_inspection_shifts_by_measured_z_intervals(tmp_path: Path, step_
 
     measured_step = context.state["tail_inspection"]["z_grid_step_fm"]
     assert measured_step == pytest.approx(step_fm)
-    assert effective_zmin_fm(context, measured_step) == pytest.approx([(2 + offset) * step_fm], abs=1e-12)
+    assert effective_zmin_fm(context, measured_step) == pytest.approx([(6 + offset) * step_fm], abs=1e-12)
 
 
 @pytest.mark.parametrize("observable", ["pdf", "gpd"])
@@ -3097,7 +3115,8 @@ def test_fourier_input_rejects_unsupported_hadron_before_recommendation(observab
         attrs={"hadron": hadron} if hadron else {},
     )
     context = SimpleNamespace(
-        state={}, inputs={"input": data}, manifest={"metadata": {"target_observable": observable}},
+        state={}, inputs={"input": data},
+        manifest={"metadata": {"sample_error_mode": "covariance", "target_observable": observable}},
     )
     session = SimpleNamespace(has_context=lambda key: False)
     with pytest.raises(ValueError, match=f"Fourier input hadron.*got {hadron or '<missing>'}"):
@@ -3135,7 +3154,7 @@ def test_gpd_fourier_preparation_records_signed_longitudinal_momenta(tmp_path: P
         attrs={**common_attrs, "source_momentum": [0, 0, 3], "sink_momentum": [0, 0, 2]},
     )
     context = ToolContext(
-        {"metadata": {"workers": 1, "target_observable": "gpd", "parton": "quark"}},
+        {"metadata": {"sample_error_mode": "covariance", "workers": 1, "target_observable": "gpd", "parton": "quark"}},
         tmp_path / "manifest.json",
         "fourier_transform",
         "gpd",
@@ -3275,7 +3294,8 @@ def test_fourier_scan_uses_original_fixed_first_pass_priors() -> None:
         "Lambda": 0.4,
         "n": 0.5,
     }
-    assert set(widths.values()) == {3.0}
+    assert widths["Lambda"] == 0.3
+    assert {width for name, width in widths.items() if name != "Lambda"} == {3.0}
 
 
 def test_extrapolation_lattice_spacing_basis_uses_original_units() -> None:
@@ -3522,6 +3542,7 @@ def test_matching_terminal_writes_original_quasi_matched_plot_pair(tmp_path) -> 
         attrs={
             "renormalization_scheme": "ratio",
             "momentum_gev": 1.722,
+            "longitudinal_direction": "[0,0,1]",
             "sample_error_mode": "covariance",
             "source_component": "re",
             "output_component": "re",
@@ -3629,8 +3650,8 @@ def test_matching_plot_crops_even_quasi_to_nonnegative_x(monkeypatch, tmp_path) 
         np.random.default_rng(1),
     )
     tool.run(context)
-    assert plotted[0][0] == r"quasi, $P_z=1.72\,\mathrm{GeV}$"
-    assert plotted[1][0] == "light-cone"
+    assert plotted[0][0] == r"quasi, $P=1.72\,\mathrm{GeV}$"
+    assert plotted[1][0] == r"light-cone, $P=1.72\,\mathrm{GeV}$"
     for _label, coordinates in plotted:
         np.testing.assert_allclose(coordinates, [0.0, 0.5])
     assert limits[0]["xlim"][0] >= -0.01

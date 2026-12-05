@@ -82,6 +82,21 @@ while successive list entries propagate widened posteriors.
 The selected time window is applied to every production sample.
 """.strip()
 
+
+_GPD_DECOMPOSITION_METHOD = r"""
+The nucleon GPD path forms the non-Breit two-point ratio from packed raw
+three-point channels, applies the symmetric insertion-time plateau average,
+and solves the 16-channel by 8-amplitude system independently for each
+resample, case, flavor, direction, and physical $z$. It then applies the
+configured operator and amplitude phases, averages the two Wilson-line
+directions and the eight equivalent momentum cases, and forms $H$ and $E$
+with the selected convention. The output retains paired resamples; rank
+deficiency prevents publication of an unidentifiable decomposition. The job
+summary includes the z=0 real/imaginary means and uncertainties, the applied
+phase check against local-limit imaginary amplitudes, and covariance-based
+per-case consistency chi-square summaries.
+""".strip()
+
 _TMDWF_METHOD = r"""
 The axial TMDWF fit uses independent authored SS and nonlocal time windows.
 Its periodic spectral terms are $C_{SS}=\sum_n Z_n^2 D_n/(2E_n)$ and
@@ -145,6 +160,8 @@ def _scope_name(scope: object) -> str:
 
 
 def _method_name(method: object, scope: object) -> str:
+    if str(method) == "gpd_decomposition":
+        return "nucleon GPD amplitude decomposition"
     if str(method) == "lanczos":
         return f"Lanczos {_scope_name(scope)} extraction"
     return f"{_scope_name(scope)} fit"
@@ -179,7 +196,15 @@ def _window_text(candidate: Mapping[str, object] | None) -> str:
     if not isinstance(window, Mapping):
         return "window not recorded"
     details: list[str] = []
-    if window.get("tmin") is not None and window.get("tmax") is not None:
+    state_windows = window.get("pt2_by_state")
+    if isinstance(state_windows, Mapping):
+        initial = state_windows.get("initial", {})
+        final = state_windows.get("final", {})
+        if isinstance(initial, Mapping) and initial.get("tmin") is not None and initial.get("tmax") is not None:
+            details.append(f"initial 2pt [{initial['tmin']}, {initial['tmax']})")
+        if isinstance(final, Mapping) and final.get("tmin") is not None and final.get("tmax") is not None:
+            details.append(f"final 2pt [{final['tmin']}, {final['tmax']})")
+    elif window.get("tmin") is not None and window.get("tmax") is not None:
         details.append(f"2pt window [{window['tmin']}, {window['tmax']})")
     tseps = candidate.get("tsep_values")
     if isinstance(tseps, (list, tuple)) and tseps:
@@ -254,6 +279,8 @@ def _method_lines(records: tuple[StageReportRecord, ...]) -> list[str]:
         lines.append("")
     if any(record.params.get("analysis_method") == "lanczos" for record in records):
         lines.extend([_LANCZOS_METHOD, ""])
+    if any(record.params.get("analysis_method") == "gpd_decomposition" for record in records):
+        lines.extend([_GPD_DECOMPOSITION_METHOD, ""])
     return lines
 
 
@@ -889,7 +916,7 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
         candidate = _candidate_for_record(record)
         candidates = diagnostics.get("candidates", []) if isinstance(diagnostics, Mapping) else []
         decisions = summary.get("decisions", {})
-        output_coordinate = next(iter(record.output.coords))
+        output_coordinate = "z" if "z" in record.output.dims else next(iter(record.output.coords))
         grid_symbol = "z/a" if params.get("analysis_method") == "lanczos" else output_coordinate
         output_grid = describe_grid(record.output.coords[output_coordinate], symbol=grid_symbol)
         selected_method = (
@@ -927,6 +954,12 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
                 window = candidate.get("window", {})
                 if not isinstance(window, Mapping):
                     window = {}
+                pt2_text = f"[{format_value(window.get('tmin'))}, {format_value(window.get('tmax'))})"
+                if pair := window.get("pt2_by_state"):
+                    pt2_text = (
+                        f"initial [{pair['initial']['tmin']}, {pair['initial']['tmax']}) / "
+                        f"final [{pair['final']['tmin']}, {pair['final']['tmax']})"
+                    )
                 tseps = candidate.get("tsep_values")
                 tsep_text = ", ".join(str(value) for value in tseps) if isinstance(tseps, (list, tuple)) else "n/a"
                 selected_marker = candidate.get("candidate_id") == summary.get("decisions", {}).get("candidate_id")
@@ -938,7 +971,7 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
                     f"| {'yes' if selected_marker else ''} | "
                     f"{'yes' if candidate.get('averaged') else ''} | "
                     f"{format_value(candidate.get('model_weight'))} | {candidate_method} | "
-                    f"[{format_value(window.get('tmin'))}, {format_value(window.get('tmax'))}) | {tsep_text} | "
+                    f"{pt2_text} | {tsep_text} | "
                     f"{format_value(window.get('tau_min'))} | {format_value(candidate.get('nstate'))} | "
                     f"{format_value(candidate.get('prior_width'))} | "
                     f"{format_value(candidate.get('Q', candidate.get('min_Q')))} | "

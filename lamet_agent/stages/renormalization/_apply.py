@@ -287,6 +287,60 @@ def run(context: ToolContext) -> dict[str, object]:
             "zR_input_range_fm": [float(z_factor[0]), float(z_factor[-1])],
             **extrapolation,
         }
+    elif strategy == "external_denominator" and scheme == "ri_mom":
+        source = context.inputs["z_factor"]
+        if isinstance(source, dict):
+            source = source.get("file")
+        table = np.loadtxt(source, ndmin=2)
+        spacing = float(target.attrs.get("bz_step_fm", target.ensemble.a_s))
+        z_fm = np.asarray(target.coords["z"], dtype=float)
+        z_over_a = z_fm / spacing
+        table_z_over_a = np.asarray(table[:, 1], dtype=float)
+        z_matches = np.isclose(z_over_a[:, None], table_z_over_a[None, :], rtol=0.0, atol=1e-8)
+        if np.any(np.count_nonzero(z_matches, axis=1) != 1):
+            raise ValueError("each RI/MOM target z/a must match exactly one row in the z-factor table")
+        z_indices = np.argmax(z_matches, axis=1)
+        keep = np.arange(z_over_a.size)
+        axis = target.dims.index("z") + 1
+        bare = np.take(np.asarray(target.values), keep, axis=axis)
+        factor = table[z_indices, 2] + 1j * table[z_indices, 3]
+        shape = [1] * bare.ndim
+        shape[axis] = len(keep)
+        factor = factor.reshape(shape)
+        conjugate = bool(params.get("conjugate", True))
+        values = (np.conj(bare) if conjugate else bare) * factor
+        coords = {dim: list(target.coords[dim]) for dim in target.dims}
+        coords["z"] = [target.coords["z"][index] for index in keep]
+        attrs = dict(target.attrs)
+        attrs.update(
+            {
+                "renormalization": (
+                    "RI/MOM external factor: X_R = conj(X_bare) * Z(z)"
+                    if conjugate
+                    else "RI/MOM external factor: X_R = X_bare * Z(z)"
+                ),
+                "renormalization_uncertainty": "Z uncertainties not propagated",
+                "z_factor_file": str(source),
+                "z_factor_scale": float(table[0, 0]),
+            }
+        )
+        result = EnsembleData(
+            target.ensemble,
+            target.resample,
+            [np.asarray(sample) for sample in values],
+            target.dims,
+            coords,
+            attrs=attrs,
+            name="renormalized_matrix_element",
+        )
+        coverage_diagnostics = {
+            "z_factor_file": str(source),
+            "z_factor_scale": float(table[0, 0]),
+            "z_range_lattice": [float(np.min(z_over_a)), float(np.max(z_over_a))],
+            "z_count": int(len(keep)),
+            "z_uncertainty_propagated": False,
+            "conjugate": conjugate,
+        }
     else:
         denominator_source = context.inputs["denominator"]
         if isinstance(denominator_source, (int, float)) and not isinstance(denominator_source, bool):
@@ -320,7 +374,16 @@ def run(context: ToolContext) -> dict[str, object]:
             "type": params["type"],
             "coord_unit": "fm",
             "input_coord_unit": attrs.get("input_coord_unit", "fm"),
-            "units": json.dumps({"values": "dimensionless", **{dim: "fm" for dim in result.dims}}),
+            "units": json.dumps(
+                {
+                    "values": "dimensionless",
+                    **(
+                        {dim: "fm" if dim == "z" else "dimensionless" for dim in result.dims}
+                        if scheme == "ri_mom"
+                        else {dim: "fm" for dim in result.dims}
+                    ),
+                }
+            ),
         }
     )
     if strategy == "self_renormalization":
@@ -368,7 +431,9 @@ def run(context: ToolContext) -> dict[str, object]:
         "mu": params.get("mu"),
         "LambdaQCD_gev": params.get("LambdaQCD_gev"),
         "target_samples": target.n_sample,
-        "denominator_kind": "constant"
+        "denominator_kind": "ri_mom_z_factor"
+        if scheme == "ri_mom"
+        else "constant"
         if isinstance(context.inputs.get("denominator"), (int, float))
         and not isinstance(context.inputs.get("denominator"), bool)
         else "matrix"
@@ -407,6 +472,7 @@ def run(context: ToolContext) -> dict[str, object]:
             "strategy": strategy,
             "kernel_id": params.get("kernel_id"),
             "normalization": bool(params["normalization"]),
+            "conjugate": bool(params.get("conjugate", True)) if scheme == "ri_mom" else None,
             "z_coverage_policy": params.get("z_coverage_policy") if strategy == "self_renormalization" else None,
         },
         "diagnostics": diagnostics,

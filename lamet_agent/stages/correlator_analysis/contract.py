@@ -87,10 +87,29 @@ def _time_window(value: dict) -> bool:
 # ruff: disable[E501]
 # fmt: off
 PARAM_RULES = (
-    Recommends("", "analysis_method", physics="Selects whether the job extracts the result with direct nonlinear least-squares or the Lanczos algorithm.", default="lsqfit"),
-    Value("analysis_method", Literal["lsqfit", "lanczos"], physics="'lsqfit' fits authored correlator models with sample-wise nonlinear least-squares; 'lanczos' extracts the spectrum or matrix element through the Lanczos algorithm."),
+    Recommends("", "analysis_method", physics="Selects the primary correlator-analysis output: existing nonlinear least-squares or Lanczos, or the direct nucleon GPD ratio-to-amplitude decomposition.", default="lsqfit"),
+    Value("analysis_method", Literal["lsqfit", "lanczos", "gpd_decomposition"], physics="'lsqfit' fits authored correlator models; 'lanczos' extracts through the Lanczos algorithm; 'gpd_decomposition' forms the nucleon GPD ratio, plateau, 16x8 amplitude decomposition, and H/E output from packed three_point descriptor records."),
+    Recommends("gpd_decomposition", "tsep", default=10, physics="The source-sink separation shared by the packed raw GPD three-point descriptors."),
+    Depends("gpd_decomposition", "tsep", physics="The packed raw three-point tau grid must end at tsep."),
+    Value("gpd_decomposition.tsep", int, physics="Positive source-sink separation in lattice units.", validator=_positive),
+    Recommends("gpd_decomposition", "tau_cut", default=3, physics="Symmetric plateau cut; average over tau in [tau_cut, tsep-tau_cut]."),
+    Depends("gpd_decomposition", "tau_cut", physics="A plateau window is required for the ratio average."),
+    Value("gpd_decomposition.tau_cut", int, physics="Nonnegative plateau cut leaving at least two insertion times.", validator=_nonnegative),
+    Depends("gpd_decomposition", "nucleon_mass_lattice", physics="Kinematic coefficients require the nucleon mass."),
+    Value("gpd_decomposition.nucleon_mass_lattice", (int, float), physics="Positive nucleon mass in lattice units.", validator=_positive),
+    Recommends("gpd_decomposition", "flavors", default=["u-d", "u+d"], physics="Flavor combinations to publish."),
+    Value("gpd_decomposition.flavors", list, physics="Nonempty unique subset of u-d and u+d.", validator=lambda value: bool(value) and len(set(value)) == len(value) and all(item in ("u-d", "u+d") for item in value)),
+    Recommends("gpd_decomposition", "i_phase_correction", default=False, physics="Apply the MEs.py oper phase to its listed projector/gamma channels."),
+    Value("gpd_decomposition.i_phase_correction", bool, physics="Whether to apply the listed i phase correction."),
+    Recommends("gpd_decomposition", "amplitude_phase", default=True, physics="Apply phase.py amplitude conjugation and momentum-transfer phase before direction/case averaging."),
+    Value("gpd_decomposition.amplitude_phase", bool, physics="Whether to apply the phase.py amplitude convention."),
+    Recommends("gpd_decomposition", "he_definition", default="lorentz_invariant", physics="H/E combination convention from HE.py."),
+    Value("gpd_decomposition.he_definition", Literal["lorentz_invariant", "standard"], physics="H/E combination convention."),
     Recommends("lsqfit", "qda_window", physics="An explicit independent source window is optional.", default=None),
     Recommends("lsqfit", "qda_windows_by_z", physics="Optional static coordinate-specific source windows override qda_window for native TMD axial fits.", default={}),
+    Recommends("lsqfit", "t_energy_source", physics="Energy convention used only to record the invariant momentum transfer for GPD and NonBreit outputs.", default="fit"),
+    Value("lsqfit.t_energy_source", Literal["fit", "pion_dispersion"], physics="Use ground-state energies at the smallest fitted |z|, or the pion dispersion relation with the ensemble pion mass and the full initial and final three-momenta."),
+    Recommends("lsqfit", "pt2_windows_by_state", physics="Optional explicit NonBreit fit candidates with separate initial- and final-state two-point windows; each list item is one paired candidate.", default=[]),
     Recommends("lsqfit", "qda_output", physics="The usual qDA amplitude convention remains the default.", default="ratio"),
     Recommends("lsqfit", "tmd_phase_rotation", physics="Raw axial TMDWF phases are opt-in.", default=False),
     Recommends("lsqfit", "ff_energy_gev", physics="Only the wall-current form factor needs a normalization energy.", default=None),
@@ -110,6 +129,7 @@ PARAM_RULES = (
     Value("lsqfit.tune_z_values.z", (int, float), physics="A longitudinal lattice separation used to select the fit candidate.", validator=_finite),
     Provides("", "lsqfit", "analysis_method", physics="The least-squares branch owns spectral and matrix-element candidate fitting."),
     Provides("", "lanczos", "analysis_method", physics="The Lanczos algorithm owns Krylov analysis and nested resampling."),
+    Provides("", "gpd_decomposition", "analysis_method", physics="The nucleon GPD ratio and H/E decomposition is an authored correlator-analysis method."),
     Depends("", "component", physics="The fit needs an explicit real, imaginary, or complex channel selection."),
     Depends("lsqfit", "fit_scope", physics="The fit scope selects the observable-specific data and model function used by the least-squares fit."),
     Depends("lsqfit", "nstate", physics="Each correlator atom in fit_scope needs its own candidate state-count list so joint or chained stages can assign different truncations to different correlators."),
@@ -132,6 +152,11 @@ PARAM_RULES = (
     Value("lsqfit.pt2_windows.window.tmin", int, physics="The starting Euclidean lattice-time coordinate of the two-point correlator fit; it must be a nonnegative integer.", validator=_nonnegative),
     Depends("lsqfit.pt2_windows.window", "tmax", physics="A two-point fit window requires an upper endpoint."),
     Value("lsqfit.pt2_windows.window.tmax", int, physics="The exclusive ending Euclidean lattice-time coordinate of the two-point correlator fit; it must be a positive integer.", validator=_positive),
+    List("lsqfit.pt2_windows_by_state", "pair", physics="Each candidate may use independent two-point fit windows for the initial and final momentum states."),
+    Depends("lsqfit.pt2_windows_by_state.pair", "initial", physics="A NonBreit two-point window pair requires its initial-state fit window."),
+    Value("lsqfit.pt2_windows_by_state.pair.initial", dict, physics="Initial-state two-point fit window {tmin,tmax}, with an exclusive upper endpoint.", validator=_time_window),
+    Depends("lsqfit.pt2_windows_by_state.pair", "final", physics="A NonBreit two-point window pair requires its final-state fit window."),
+    Value("lsqfit.pt2_windows_by_state.pair.final", dict, physics="Final-state two-point fit window {tmin,tmax}, with an exclusive upper endpoint.", validator=_time_window),
     List("lsqfit.pt3_windows", "window", physics="Multiple three-point windows let the candidate scan test insertion-range stability."),
     Depends("lsqfit.pt3_windows.window", "tsep_ls", physics="A three-point window requires the source-sink separations it uses."),
     List("lsqfit.pt3_windows.window.tsep_ls", "tsep", physics="A list is needed because one candidate window may cover several source-sink separations, which must be unique.", validator=_nonempty_unique),
@@ -162,13 +187,22 @@ INPUT_RULES = (
     Depends("correlators.correlator", "json", physics="Each selected record needs the descriptor JSON that contains its data definition."),
     Depends("correlators.correlator", "id", physics="Each selected record needs the ID used to select one correlator definition from that descriptor."),
     Value("correlators.correlator.json", str, physics="The path to a project correlator descriptor JSON document; it must be a string ending in .json.", validator=_json_path),
-    Value("correlators.correlator.id", str, physics="The identifier of one correlator record in the descriptor; it must be a nonempty string.", validator=_nonempty_string),
+    Value("correlators.correlator.id", str, physics="The descriptor record identifier; GPD decomposition three_point selectors specify gpd_case (1..8), projector (13,4,5,6), gamma (g0..g3), and one common stout level; dims are tau,z,packed_component with packed_component coordinates 0..7. Standard two_point records have equal source/sink momenta, and every selected record uses one shared resample_group.", validator=_nonempty_string),
 )
 # fmt: on
 # ruff: enable[E501]
 
 
 def check_method_family(context: CheckContext) -> Issue | None:
+    if context.params["analysis_method"] == "gpd_decomposition":
+        tsep, tau_cut = context.params["tsep"], context.params["tau_cut"]
+        if tsep - 2 * tau_cut < 1:
+            return Issue(
+                "tau_cut",
+                "leaves fewer than two insertion times",
+                "The plateau includes tau_cut through tsep-tau_cut.",
+            )
+        return None
     if context.params["analysis_method"] != "lsqfit":
         return None
     try:
@@ -223,6 +257,19 @@ def check_lsqfit_windows(context: CheckContext) -> Issue | None:
                 "must be an increasing nonnegative integer window",
                 "Every two-point fit window contains physical lattice times.",
             )
+    state_windows = lsqfit.get("pt2_windows_by_state") or []
+    if state_windows and lsqfit["fitting_form"] != "NonBreit":
+        return Issue(
+            "pt2_windows_by_state",
+            "is only available for NonBreit fits",
+            "Independent initial- and final-state spectra are part of the non-forward kinematics.",
+        )
+    if state_windows and "2pt" not in scope.atom_set:
+        return Issue(
+            "pt2_windows_by_state",
+            "requires a 2pt fit atom",
+            "State-specific windows only select the initial and final two-point likelihood data.",
+        )
     for index, window in enumerate(lsqfit.get("pt3_windows") or []):
         tseps = window["tsep_ls"]
         tau_cut = window["tau_cut"]

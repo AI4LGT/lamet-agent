@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Mapping
+import math
+from typing import Any, Literal, Mapping
 
 import gvar as gv
 import numpy as np
 
-from lamet_agent.data import EnsembleData
+from lamet_agent.data import EnsembleData, sample_sdev
 from lamet_agent.parallel import FitNumericalError, nonlinear_fit
 from lamet_agent.stages._priors import prior_diagnostics, validate_prior_overrides
 from lamet_agent.parallel._pool import _ParallelPool
@@ -196,8 +197,8 @@ def matrix_element_fcn(x: Mapping[str, Any], parameters: Mapping[str, Any]) -> n
             elif form == "Breit":
                 values.append(_two_point_model(x["pt2_t"], parameters, extent, atom_n_states))
             else:
-                values.append(_two_point_model(x["pt2_t"], parameters, extent, atom_n_states, "_i"))
-                values.append(_two_point_model(x["pt2_t"], parameters, extent, atom_n_states, "_f"))
+                values.append(_two_point_model(x.get("pt2_t_i", x["pt2_t"]), parameters, extent, atom_n_states, "_i"))
+                values.append(_two_point_model(x.get("pt2_t_f", x["pt2_t"]), parameters, extent, atom_n_states, "_f"))
         elif atom == "3pt":
             for component in components:
                 values.append(
@@ -258,6 +259,7 @@ def matrix_element_prior(
     scope: str | tuple[str, ...] | list[str],
     components: tuple[str, ...],
     width_scale: float,
+    target_observable: str | None = None,
     denominator_kind: str = "external_2pt",
     priors: Mapping[str, Any] | None = None,
     conditioning: Mapping[str, float] | None = None,
@@ -283,11 +285,12 @@ def matrix_element_prior(
         else:
             matrix_indices = [(sink, source) for sink in range(matrix_n_states) for source in range(matrix_n_states)]
         prefixes = ("O", "D") if "3pt_over_3pt" in atoms else ("O",)
+        matrix_components = components if target_observable == "gpd" else ("re", "im")
         for prefix in prefixes:
             for row, column in matrix_indices:
                 if prefix == "D" and row == 0 and column == 0:
                     continue
-                components_to_prior = ("re", "im") if prefix == "O" else ("re",)
+                components_to_prior = matrix_components if prefix == "O" else ("re",)
                 for component in components_to_prior:
                     prior.setdefault(f"{prefix}{row}{column}_{component}", gv.gvar(1.0, 10.0 * width_scale))
     if "FH" in atoms:
@@ -318,9 +321,7 @@ def matrix_element_prior(
     factors = {
         key: value for key, value in (conditioning or {}).items() if key in (priors or {}) and key in prior.keys()
     }
-    return build_priors(
-        prior, priors, prior_width=requested_width, conditioning=factors
-    )
+    return build_priors(prior, priors, prior_width=requested_width, conditioning=factors)
 
 
 def _sample_diagnostic_records(result: Any) -> list[dict[str, float | int]]:
@@ -553,6 +554,8 @@ def fit_matrix_element_samples(
     components: str,
     tmin: int,
     tmax: int,
+    pt2_windows_by_state: Mapping[str, Mapping[str, int]] | None = None,
+    target_observable: str | None = None,
     tsep_values: list[int],
     tau_min: int,
     n_states: Mapping[str, int] | int,
@@ -632,11 +635,17 @@ def fit_matrix_element_samples(
     extent = int(initial.ensemble.L_t)
     if extent < 1:
         raise ValueError("matrix-element fitting requires the temporal extent")
-    times = np.asarray(initial.coords["t"], dtype=int)
-    pt2_mask = (times >= tmin) & (times < tmax)
+    times_i = np.asarray(initial.coords["t"], dtype=int)
+    times_f = np.asarray(final.coords["t"], dtype=int)
+    common_window = {"tmin": int(tmin), "tmax": int(tmax)}
+    windows_by_state = pt2_windows_by_state or {"initial": common_window, "final": common_window}
+    window_i = windows_by_state.get("initial", common_window)
+    window_f = windows_by_state.get("final", common_window)
+    pt2_mask_i = (times_i >= int(window_i["tmin"])) & (times_i < int(window_i["tmax"]))
+    pt2_mask_f = (times_f >= int(window_f["tmin"])) & (times_f < int(window_f["tmax"]))
     pt2_n_states = atom_state_count(atom_counts, "2pt") if "2pt" in pipeline.atom_set else max(atom_counts.values())
-    if np.count_nonzero(pt2_mask) < 2 * pt2_n_states:
-        raise ValueError("the two-point window must contain at least 2*n_states points")
+    if np.count_nonzero(pt2_mask_i) < 2 * pt2_n_states or np.count_nonzero(pt2_mask_f) < 2 * pt2_n_states:
+        raise ValueError("each two-point state window must contain at least 2*n_states points")
     available_tseps = np.asarray(three_point.coords["tsep"], dtype=int)
     available_tau = np.asarray(three_point.coords["tau"], dtype=int)
     if not tsep_values or any(np.count_nonzero(available_tseps == tsep) != 1 for tsep in tsep_values):
@@ -655,9 +664,10 @@ def fit_matrix_element_samples(
     ratios: dict[int, np.ndarray] = {}
     self_ratios: dict[int, np.ndarray] = {}
     for tsep in tsep_values:
-        time_index = np.flatnonzero(times == tsep)
+        time_index = np.flatnonzero(times_i == tsep)
+        final_time_index = np.flatnonzero(times_f == tsep)
         tsep_index = np.flatnonzero(available_tseps == tsep)
-        if time_index.size != 1 or tsep_index.size != 1:
+        if time_index.size != 1 or final_time_index.size != 1 or tsep_index.size != 1:
             raise ValueError(f"missing exact two-/three-point coordinate for tsep={tsep}")
         three_slice = three_values[:, tsep_index[0], :, :]
         if origin_index is not None:
@@ -673,24 +683,28 @@ def fit_matrix_element_samples(
         else:
             valid_tau = available_tau <= tsep
             reflected = tsep - available_tau[valid_tau]
-            if any(np.count_nonzero(times == value) != 1 for value in reflected):
+            if any(np.count_nonzero(times_i == value) != 1 for value in reflected):
                 raise ValueError("NonBreit ratio needs exact t and tsep-t two-point coordinates")
-            reflected_indices = np.asarray([np.flatnonzero(times == value)[0] for value in reflected])
-            tau_time_indices = np.asarray([np.flatnonzero(times == value)[0] for value in available_tau[valid_tau]])
+            if any(np.count_nonzero(times_f == value) != 1 for value in reflected):
+                raise ValueError("NonBreit ratio needs exact t and tsep-t two-point coordinates")
+            reflected_indices_i = np.asarray([np.flatnonzero(times_i == value)[0] for value in reflected])
+            reflected_indices_f = np.asarray([np.flatnonzero(times_f == value)[0] for value in reflected])
+            tau_time_indices_i = np.asarray([np.flatnonzero(times_i == value)[0] for value in available_tau[valid_tau]])
+            tau_time_indices_f = np.asarray([np.flatnonzero(times_f == value)[0] for value in available_tau[valid_tau]])
             correction = (
-                initial_values[:, reflected_indices]
-                * final_values[:, tau_time_indices]
-                * final_values[:, time_index[0], None]
+                initial_values[:, reflected_indices_i]
+                * final_values[:, tau_time_indices_f]
+                * final_values[:, final_time_index[0], None]
                 / (
-                    final_values[:, reflected_indices]
-                    * initial_values[:, tau_time_indices]
+                    final_values[:, reflected_indices_f]
+                    * initial_values[:, tau_time_indices_i]
                     * initial_values[:, time_index[0], None]
                 )
             )
             ratio = np.zeros_like(three_slice)
             ratio[:, valid_tau, :] = (
                 three_slice[:, valid_tau, :]
-                / final_values[:, time_index[0], None, None]
+                / final_values[:, final_time_index[0], None, None]
                 * np.sqrt(correction[:, :, None])
             )
             ratios[tsep] = ratio
@@ -756,7 +770,9 @@ def fit_matrix_element_samples(
                     "components": selected_components,
                     "tau_min": tau_min,
                     "family": "ordinary",
-                    "pt2_t": times[pt2_mask],
+                    "pt2_t": times_i[pt2_mask_i],
+                    "pt2_t_i": times_i[pt2_mask_i],
+                    "pt2_t_f": times_f[pt2_mask_f],
                     "ratio_t": np.asarray(ratio_t, dtype=float),
                     "ratio_tau": np.asarray(ratio_tau, dtype=float),
                     "fh_t": np.asarray(tsep_values[:-1], dtype=float),
@@ -765,9 +781,9 @@ def fit_matrix_element_samples(
                 pieces: list[np.ndarray] = []
                 for atom in atoms:
                     if atom == "2pt":
-                        pieces.append(np.real(initial_values[:, pt2_mask]) * correlator_rescale)
+                        pieces.append(np.real(initial_values[:, pt2_mask_i]) * correlator_rescale)
                         if fitting_form == "NonBreit":
-                            pieces.append(np.real(final_values[:, pt2_mask]) * correlator_rescale)
+                            pieces.append(np.real(final_values[:, pt2_mask_f]) * correlator_rescale)
                     elif atom in {"3pt", "3pt_over_2pt", "3pt_over_3pt"}:
                         source_values = (
                             selected_raw
@@ -798,6 +814,7 @@ def fit_matrix_element_samples(
                     form=fitting_form,
                     scope=atoms,
                     components=selected_components,
+                    target_observable=target_observable,
                     width_scale=prior_width,
                     priors=priors,
                     conditioning=conditioning,
@@ -1195,6 +1212,11 @@ def fit_spectrum_samples(
 def _qda_two_point_source(records: list[EnsembleData], source: EnsembleData) -> tuple[EnsembleData | None, str]:
     """Prefer one compatible explicit two-point correlator, else use qDA z=0."""
     explicit = [value for value in records if value.attrs.get("correlator_type") == "two_point"]
+    reference_local = source.attrs.get("partition_reference_local_dataset")
+    if reference_local is not None and (
+        len(explicit) != 1 or explicit[0].attrs.get("local_dataset") != reference_local
+    ):
+        raise ValueError("a partition-averaged ratio requires its declared reference local correlator")
     if not explicit:
         return None, "qda_z0"
     if len(explicit) != 1:
@@ -1290,6 +1312,8 @@ def fit_qda_samples(
     if len(sources) != 1 or sources[0].dims != ["t", "z"]:
         raise ValueError("qDA fitting requires exactly one qDA correlator with dimensions ['t', 'z']")
     source = sources[0]
+    if "momentum_partitions" in source.attrs and pipeline.as_list() != ["wf_over_2pt"]:
+        raise ValueError("a partition-averaged numerator is defined only for the wf_over_2pt ratio fit")
     if source.ensemble is None:
         raise ValueError("qDA fitting requires the temporal extent")
     extent = int(source.ensemble.L_t)
@@ -1767,3 +1791,352 @@ def matrix_element_samples(
             outputs.append(np.mean(stacked, axis=0))
         used_tseps.extend(series_t)
     return np.asarray(outputs), ([float(value) for value in source.coords["z"]] if z_dim is not None else [0.0]), {}
+
+
+# Nucleon GPD ratio and amplitude decomposition kernels, ported from PR #46.
+HBAR_C_GEV_FM = 0.1973269631
+
+PROJECTORS: tuple[int, ...] = (13, 4, 5, 6)
+GAMMAS: tuple[str, ...] = ("g0", "g1", "g2", "g3")
+CHANNELS: tuple[tuple[int, str], ...] = tuple((proj, gamma) for proj in PROJECTORS for gamma in GAMMAS)
+FLAVORS: tuple[str, ...] = ("u-d", "u+d")
+DIRECTIONS: tuple[str, ...] = ("z+", "z-")
+# Amplitudes with a nonzero H or E coefficient in HE.py ``standard`` (A1, A3, A4, A5, A6, A8).
+H_E_AMPLITUDES: tuple[int, ...] = (0, 2, 3, 4, 5, 7)
+
+# Columns of the raw 3pt array: (flavor, direction) -> (real column, imaginary column).
+RAW_COLUMNS: dict[tuple[str, str], tuple[int, int]] = {
+    ("d", "z+"): (0, 1),
+    ("d", "z-"): (2, 3),
+    ("u", "z+"): (4, 5),
+    ("u", "z-"): (6, 7),
+}
+
+# Channels multiplied by i after the ratio when ``i_phase_correction`` is enabled
+# (``oper`` in MEs.py: (re, im) -> (-im, re)); the ``phase_check`` diagnostic tests whether it is needed.
+I_PHASE_CHANNELS: frozenset[tuple[int, str]] = frozenset({(4, "g0"), (5, "g0"), (13, "g1"), (13, "g2"), (13, "g3")})
+
+ResampleMode = Literal["bootstrap", "jackknife"]
+
+
+# ----------------------------------------------------------------------------
+# Three-point data, ratio and plateau
+# ----------------------------------------------------------------------------
+def flavor_combinations(raw: np.ndarray) -> np.ndarray:
+    """Convert raw ``(..., tau, z, 8)`` columns to complex ``(..., flavor, direction, tau, z)``.
+
+    The flavor axis follows ``FLAVORS`` (u-d, u+d) and the direction axis
+    follows ``DIRECTIONS`` (z+, z-).
+    """
+    raw = np.asarray(raw, dtype=float)
+    per_direction = []
+    for direction in DIRECTIONS:
+        up_re, up_im = RAW_COLUMNS[("u", direction)]
+        down_re, down_im = RAW_COLUMNS[("d", direction)]
+        up = raw[..., up_re] + 1j * raw[..., up_im]
+        down = raw[..., down_re] + 1j * raw[..., down_im]
+        per_direction.append(np.stack([up - down, up + down], axis=-3))
+    return np.stack(per_direction, axis=-3)
+
+
+def ratio_factor(c2_source: np.ndarray, c2_sink: np.ndarray, tsep: int) -> np.ndarray:
+    """Two-point factor multiplying C3(tau) for the non-Breit-frame ratio.
+
+    R = C3 / C2f(t) * sqrt(|C2i(t-tau) C2f(tau) C2f(t) / (C2f(t-tau) C2i(tau) C2i(t))|),
+    with source momentum i, sink momentum f and t = tsep.  Inputs have shape
+    ``(..., n_t)``; the result has shape ``(..., tsep + 1)`` over tau = 0..tsep.
+    """
+    c2i, c2f = np.asarray(c2_source, dtype=float), np.asarray(c2_sink, dtype=float)
+    tau = np.arange(tsep + 1)
+    f_t, i_t = c2f[..., tsep : tsep + 1], c2i[..., tsep : tsep + 1]
+    root = np.abs(c2i[..., tsep - tau] * c2f[..., tau] * f_t / (c2f[..., tsep - tau] * c2i[..., tau] * i_t))
+    return np.sqrt(root) / f_t
+
+
+def apply_i_phase(matrix_elements: np.ndarray, *, channel_axis: int) -> np.ndarray:
+    """Apply the MEs.py ``oper`` phase to listed channels along ``channel_axis``."""
+    factor = np.array([1j if channel in I_PHASE_CHANNELS else 1.0 for channel in CHANNELS])
+    shape = [1] * matrix_elements.ndim
+    shape[channel_axis] = len(CHANNELS)
+    return matrix_elements * factor.reshape(shape)
+
+
+def plateau_window(tsep: int, tau_cut: int) -> np.ndarray:
+    """Insertion times tau in [tau_cut, tsep - tau_cut]; at least two points are required."""
+    return np.arange(tau_cut, tsep - tau_cut + 1)
+
+
+def plateau_average(samples: np.ndarray, tau: np.ndarray, mode: ResampleMode, *, tau_axis: int = -2) -> np.ndarray:
+    """Inverse-variance weighted tau average, separately for real and imaginary parts.
+
+    ``samples`` has a leading sample axis and ``tau_axis`` must be negative.
+    Weights are 1/sigma^2 of each tau point, computed once from all samples and
+    normalised over the window, as in MEs.py.  A component whose uncertainty
+    vanishes anywhere in the window is averaged with equal weights.  The tau
+    axis is removed from the result.
+    """
+    window = np.take(samples, tau, axis=tau_axis)
+    components = []
+    for values in (window.real, window.imag):
+        sigma = sample_sdev(values, mode)
+        usable = np.all(sigma > 0, axis=tau_axis, keepdims=True)
+        weight = np.where(usable, 1.0 / np.where(sigma > 0, sigma, 1.0) ** 2, 1.0)
+        weight = weight / weight.sum(axis=tau_axis, keepdims=True)
+        components.append(np.sum(values * weight, axis=tau_axis))
+    return components[0] + 1j * components[1]
+
+
+# ----------------------------------------------------------------------------
+# Kinematics and amplitude decomposition (pall.py / non_zero.py)
+# ----------------------------------------------------------------------------
+def kinematics_gev(
+    source_momentum: tuple[int, int, int],
+    sink_pz: int,
+    *,
+    lattice_spacing_fm: float,
+    spatial_extent: int,
+    nucleon_mass_lattice: float,
+) -> dict[str, float]:
+    """Physical kinematics used by ``pall.py``: Pf = (0, 0, sink_pz), Q = Pf - Pi, all in GeV."""
+    a = float(lattice_spacing_fm)
+    unit = 2 * np.pi / (spatial_extent * a) * HBAR_C_GEV_FM
+    m = nucleon_mass_lattice / a * HBAR_C_GEV_FM
+    pix, piy, piz = (component * unit for component in source_momentum)
+    pf = sink_pz * unit
+    qx, qy, qz = -pix, -piy, pf - piz
+    ef = math.sqrt(pf**2 + m**2)
+    ei = math.sqrt(pix**2 + piy**2 + piz**2 + m**2)
+    k = 2 * m**2 / math.sqrt(ef * ei * (ef + m) * (ei + m))
+    return {"K": k, "m": m, "Ef": ef, "Ei": ei, "P3": pf, "Qx": qx, "Qy": qy, "Qz": qz, "z_unit": a / HBAR_C_GEV_FM}
+
+
+def channel_coefficients(kin: dict[str, float], proj: int, gamma: str) -> np.ndarray:
+    """Eight decomposition coefficients of one (projector, gamma) matrix element (non_zero.py)."""
+    K, m, Ef, Ei = kin["K"], kin["m"], kin["Ef"], kin["Ei"]
+    P3, Qx, Qy, Qz, z_unit = kin["P3"], kin["Qx"], kin["Qy"], kin["Qz"], kin["z_unit"]
+    C = np.zeros(8)
+    if proj == 13 and gamma == "g0":
+        C[0] = (Ef + Ei) * ((Ef + m) * (Ei + m) + P3 * (Qz - P3)) / 8 / m**3
+        C[2] = (Ef - Ei) * ((Ef + m) * (Ei + m) + P3 * (Qz - P3)) / 4 / m**3
+        C[3] = ((Ei - Ef) * P3 + (Ef + m) * Qz) / 4 / m * z_unit
+        C[4] = ((Ef - Ei) * (Ef + Ei) * (Ef + m) - (Ef + Ei + 2 * m) * P3 * Qz) / 4 / m**3
+        C[5] = (
+            (Ef + Ei)
+            * (-3 * Qz * P3**2 + Qz**2 * P3 + 2 * Ef * (Ef - Ei) * P3 + (Ei - m) * (Ef + m) * Qz)
+            / 8
+            / m**3
+            * z_unit
+        )
+        C[7] = (
+            (Ef - Ei)
+            * (-3 * Qz * P3**2 + Qz**2 * P3 + 2 * Ef * (Ef - Ei) * P3 + (Ei - m) * (Ef + m) * Qz)
+            / 4
+            / m**3
+            * z_unit
+        )
+    elif proj == 4 and gamma == "g0":
+        C[0] = (Ef + Ei) * P3 * Qy / 8 / m**3
+        C[2] = (Ef - Ei) * P3 * Qy / 4 / m**3
+        C[3] = (Ef + m) * Qy / 4 / m * z_unit
+        C[4] = -(Ef + Ei + 2 * m) * P3 * Qy / 4 / m**3
+        C[5] = -(Ef + Ei) * ((Ef + m) ** 2 + P3 * (P3 - Qz)) * Qy / 8 / m**3 * z_unit
+        C[7] = -(Ef - Ei) * ((Ef + m) ** 2 + P3 * (P3 - Qz)) * Qy / 4 / m**3 * z_unit
+        C = -C
+    elif proj == 5 and gamma == "g0":
+        C[0] = -(Ef + Ei) * P3 * Qx / 8 / m**3
+        C[2] = -(Ef - Ei) * P3 * Qx / 4 / m**3
+        C[3] = -(Ef + m) * Qx / 4 / m * z_unit
+        C[4] = (Ef + Ei + 2 * m) * P3 * Qx / 4 / m**3
+        C[5] = (Ef + Ei) * ((Ef + m) ** 2 + P3 * (P3 - Qz)) * Qx / 8 / m**3 * z_unit
+        C[7] = (Ef - Ei) * ((Ef + m) ** 2 + P3 * (P3 - Qz)) * Qx / 4 / m**3 * z_unit
+        C = -C
+    elif proj == 13 and gamma in ("g1", "g2"):
+        Qt = Qx if gamma == "g1" else Qy
+        C[0] = -Qt * ((Ef + m) * (Ei + m) + P3 * (Qz - P3)) / 8 / m**3
+        C[2] = Qt * ((Ef + m) * (Ei + m) + P3 * (Qz - P3)) / 4 / m**3
+        C[3] = -P3 * Qt / 4 / m * z_unit
+        C[4] = -Qt * (P3 * (P3 - Qz) - (Ei - m) * (Ef + m)) / 4 / m**3
+        C[5] = (
+            -Qt
+            * (-3 * Qz * P3**2 + Qz**2 * P3 + 2 * Ef * (Ef - Ei) * P3 + (Ei - m) * (Ef + m) * Qz)
+            / 8
+            / m**3
+            * z_unit
+        )
+        C[7] = -Qt * (P3 * (-((Ef - Ei) ** 2) + Qx**2 + Qy**2) + (Ef - Ei) * (Ef + m) * Qz) / 4 / m**3 * z_unit
+    elif proj == 4 and gamma == "g1":
+        C[0] = -P3 * Qx * Qy / 8 / m**3
+        C[2] = P3 * Qx * Qy / 4 / m**3
+        C[4] = P3 * Qx * Qy / 4 / m**3
+        C[5] = Qx * ((Ef + m) ** 2 + P3 * (P3 - Qz)) * Qy / 8 / m**3 * z_unit
+        C[7] = -Qx * ((Ef + m) ** 2 + P3 * (P3 - Qz)) * Qy / 4 / m**3 * z_unit
+    elif proj == 5 and gamma == "g1":
+        C[0] = P3 * Qx**2 / 8 / m**3
+        C[2] = -P3 * Qx**2 / 4 / m**3
+        C[3] = ((Ef + m) * (Ei + m) + P3 * (P3 - Qz)) / 4 / m * z_unit
+        C[4] = (
+            -(
+                P3 * Qz**2
+                + ((Ef + m) ** 2 - 3 * P3**2) * Qz
+                - P3 * (Ef**2 + 2 * m * Ef + Ei**2 - Qy**2 - 2 * m * (Ei + m) - 2 * (P3**2 + Qx**2))
+            )
+            / 4
+            / m**3
+        )
+        C[5] = -((Ef + m) ** 2 + P3 * (P3 - Qz)) * Qx**2 / 8 / m**3 * z_unit
+        C[7] = ((Ef + m) ** 2 + P3 * (P3 - Qz)) * Qx**2 / 4 / m**3 * z_unit
+    elif proj == 6 and gamma == "g1":
+        C[3] = P3 * Qy / 4 / m * z_unit
+        C[4] = (Ef + m - P3) * (Ef + m + P3) * Qy / 4 / m**3
+    elif proj == 4 and gamma == "g2":
+        C[0] = -P3 * Qy**2 / 8 / m**3
+        C[2] = P3 * Qy**2 / 4 / m**3
+        C[3] = -((Ef + m) * (Ei + m) + P3 * (P3 - Qz)) / 4 / m * z_unit
+        C[4] = (P3 * (Qy**2 - 2 * Ef * m + 2 * Ei * m) + (Ef + m - P3) * (Ef + m + P3) * Qz) / 4 / m**3
+        C[5] = ((Ef + m) ** 2 + P3 * (P3 - Qz)) * Qy**2 / 8 / m**3 * z_unit
+        C[7] = -((Ef + m) ** 2 + P3 * (P3 - Qz)) * Qy**2 / 4 / m**3 * z_unit
+    elif proj == 5 and gamma == "g2":
+        C[0] = P3 * Qx * Qy / 8 / m**3
+        C[2] = -P3 * Qx * Qy / 4 / m**3
+        C[4] = -P3 * Qx * Qy / 4 / m**3
+        C[5] = -Qx * ((Ef + m) ** 2 + P3 * (P3 - Qz)) * Qy / 8 / m**3 * z_unit
+        C[7] = Qx * ((Ef + m) ** 2 + P3 * (P3 - Qz)) * Qy / 4 / m**3 * z_unit
+    elif proj == 6 and gamma == "g2":
+        C[3] = -P3 * Qx / 4 / m * z_unit
+        C[4] = -(Ef + m - P3) * (Ef + m + P3) * Qx / 4 / m**3
+    elif proj == 13 and gamma == "g3":
+        common = (Ef + m) * (Ei + m) + P3 * (Qz - P3)
+        shape = 3 * Qz * P3**2 - Qz**2 * P3 + 2 * Ef * (Ei - Ef) * P3 - (Ei - m) * (Ef + m) * Qz
+        C[0] = (2 * P3 - Qz) * common / 8 / m**3
+        C[1] = -common / 4 / m * z_unit
+        C[2] = common * Qz / 4 / m**3
+        C[4] = -(P3 * (-((Ef - Ei) ** 2) + Qx**2 + Qy**2) + (Ef - Ei) * (Ef + m) * Qz) / 4 / m**3
+        C[5] = -(2 * P3 - Qz) * shape / 8 / m**3 * z_unit
+        C[6] = shape / 4 / m * z_unit**2
+        C[7] = -Qz * shape / 4 / m**3 * z_unit
+    elif proj == 4 and gamma == "g3":
+        factor = (Ef + m) ** 2 + P3 * (P3 - Qz)
+        C[0] = P3 * Qy * (2 * P3 - Qz) / 8 / m**3
+        C[1] = -P3 * Qy / 4 / m * z_unit
+        C[2] = P3 * Qy * Qz / 4 / m**3
+        C[4] = -Qy * factor / 4 / m**3
+        C[5] = -Qy * factor * (2 * P3 - Qz) / 8 / m**3 * z_unit
+        C[6] = Qy * factor / 4 / m * z_unit**2
+        C[7] = -Qy * factor * Qz / 4 / m**3 * z_unit
+    elif proj == 5 and gamma == "g3":
+        factor = (Ef + m) ** 2 + P3 * (P3 - Qz)
+        C[0] = P3 * Qx * (Qz - 2 * P3) / 8 / m**3
+        C[1] = P3 * Qx / 4 / m * z_unit
+        C[2] = -P3 * Qx * Qz / 4 / m**3
+        C[4] = Qx * factor / 4 / m**3
+        C[5] = Qx * factor * (2 * P3 - Qz) / 8 / m**3 * z_unit
+        C[6] = -Qx * factor / 4 / m * z_unit**2
+        C[7] = Qx * factor * Qz / 4 / m**3 * z_unit
+    elif (proj, gamma) in ((6, "g0"), (6, "g3")):
+        pass  # identically zero
+    return K * C
+
+
+def coefficient_matrix(kin: dict[str, float]) -> np.ndarray:
+    """``(16, 8)`` matrix in ``CHANNELS`` order (projector outer, gamma inner), as in pall.py."""
+    return np.stack([channel_coefficients(kin, proj, gamma) for proj, gamma in CHANNELS])
+
+
+def decompose(matrix_elements: np.ndarray, coefficients: np.ndarray) -> np.ndarray:
+    """Least-squares amplitudes from matrix elements with the channel axis last.
+
+    ``matrix_elements`` has shape ``(..., 16)``; the result has shape ``(..., 8)``.
+    Identical to ``numpy.linalg.lstsq(CC, ME)`` for every sample and z.
+    """
+    coefficients = np.asarray(coefficients, dtype=float)
+    flat = np.asarray(matrix_elements).reshape(-1, coefficients.shape[0]).T
+    amplitudes, *_ = np.linalg.lstsq(coefficients, flat, rcond=None)
+    return amplitudes.T.reshape(*np.shape(matrix_elements)[:-1], coefficients.shape[1])
+
+
+# ----------------------------------------------------------------------------
+# Reference amplitude phase convention (phase.py)
+# ----------------------------------------------------------------------------
+def reference_amplitude_phase(
+    amplitudes: np.ndarray, *, z_lattice: np.ndarray, q3: int, spatial_extent: int
+) -> np.ndarray:
+    """``phase.py``: A -> conj(A) * exp(-i s z Q3 pi / L), with s = +1 (z+) or -1 (z-).
+
+    ``amplitudes`` has shape ``(..., direction, z, amplitude)`` with directions in
+    ``DIRECTIONS`` order; ``z_lattice`` gives the corresponding coordinates in lattice
+    units and ``q3 = Pf_z - Pi_z`` is in units of 2 pi / L. At zero skewness (q3 = 0)
+    only the complex conjugation remains.
+    """
+    sign = np.array([1.0 if direction == "z+" else -1.0 for direction in DIRECTIONS])
+    phase = np.exp(-1j * sign[:, None] * np.asarray(z_lattice)[None, :] * q3 * np.pi / spatial_extent)
+    return np.conj(amplitudes) * phase[..., None]
+
+
+# ----------------------------------------------------------------------------
+# Averaging equivalent cases and directions (A_ave.py)
+# ----------------------------------------------------------------------------
+def to_reference_convention(amplitudes: np.ndarray, sink_pz: int) -> np.ndarray:
+    """Direction-symmetrized amplitudes of one case in the Pf_z > 0 convention.
+
+    ``amplitudes`` has shape ``(..., direction, z, amplitude)`` with directions
+    ordered as ``DIRECTIONS``; the direction axis is removed.
+    """
+    plus = np.take(amplitudes, DIRECTIONS.index("z+"), axis=-3)
+    minus = np.take(amplitudes, DIRECTIONS.index("z-"), axis=-3)
+    combined = 0.5 * (plus + np.conj(minus))
+    if sink_pz < 0:
+        sign = np.where(np.arange(combined.shape[-1]) % 2 == 0, 1.0, -1.0)
+        combined = sign * np.conj(combined)
+    return combined
+
+
+# ----------------------------------------------------------------------------
+# H and E (HE.py ``standard``), lattice units
+# ----------------------------------------------------------------------------
+HE_DEFINITIONS: tuple[str, ...] = ("lorentz_invariant", "standard")
+
+
+def he_coefficients(
+    source_momentum: tuple[int, int, int],
+    sink_pz: int,
+    *,
+    spatial_extent: int,
+    nucleon_mass_lattice: float,
+    definition: str = "lorentz_invariant",
+) -> tuple[np.ndarray, np.ndarray]:
+    """Coefficients of A1..A8 giving H and E, in lattice units.
+
+    ``lorentz_invariant``: ``HE.py::Lorentz_invariant``, i.e. Eqs. (41)-(42) of
+    arXiv:2209.05373, H = A1 + (z.Delta / z.P) A3 and
+    E = -A1 - (z.Delta / z.P) A3 + 2 A5 + 2 P.z A6 + 2 Delta.z A8; at zero
+    skewness H = A1 and E = -A1 + 2 A5 + 2 z P3 A6.
+    ``standard``: ``HE.py::standard`` (gamma0-based definition).
+    """
+    if definition == "lorentz_invariant":
+        unit = 2 * np.pi / spatial_extent
+        pfz, piz = sink_pz * unit, source_momentum[2] * unit
+        ratio = 2 * (pfz - piz) / (pfz + piz)
+        h = np.array([1, 0, ratio, 0, 0, 0, 0, 0], dtype=float)
+        e = np.array([-1, 0, -ratio, 0, 2, pfz + piz, 0, 2 * (pfz - piz)], dtype=float)
+        return h, e
+    unit = 2 * np.pi / spatial_extent
+    m = float(nucleon_mass_lattice)
+    pfz = sink_pz * unit
+    pix, piy, piz = (component * unit for component in source_momentum)
+    qx, qy = -pix, -piy
+    ef = math.sqrt(m**2 + pfz**2)
+    ei = math.sqrt(m**2 + qx**2 + qy**2 + piz**2)
+    ep, em = ef + ei, ef - ei
+    xi = (piz - pfz) / (piz + pfz)
+    h4 = 2 * m**2 * em / (1 - xi) / ep / (pfz + piz)
+    h6 = (qx**2 + qy**2 - em**2 / (1 - xi) - xi / (1 - xi) * ep * em) / (pfz + piz)
+    e4 = -2 * m**2 * (ep + em) / (1 - xi) / ep / (pfz + piz)
+    e6 = (em**2 - qx**2 - qy**2 + (ep + em) * (ep + xi * em) / (1 - xi)) / (pfz + piz)
+    h = np.array([1, 0, 2 * em / ep, h4, 0, h6, 0, h6 * 2 * em / ep])
+    e = np.array([-1, 0, -2 * em / ep, e4, 2, e6, 0, e6 * 2 * em / ep])
+    return h, e
+
+
+def skewness(source_momentum: tuple[int, int, int], sink_pz: int) -> float:
+    piz = source_momentum[2]
+    return (piz - sink_pz) / (piz + sink_pz)

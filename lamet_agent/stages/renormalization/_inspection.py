@@ -13,6 +13,12 @@ def run(context: ToolContext) -> dict[str, object]:
     for role, value in context.inputs.items():
         if isinstance(value, list):
             aligned[role] = [physical_z_coordinates(load_data(item)) for item in value]
+        elif (
+            role == "z_factor"
+            and context.params.get("strategy") == "external_denominator"
+            and context.params.get("scheme") == "ri_mom"
+        ):
+            continue
         elif value.__class__.__name__ in {"EnsembleData", "WindowsPath", "PosixPath"}:
             data = load_data(value)
             if role == "reference" and data.attrs.get("coord_unit") is None:

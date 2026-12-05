@@ -12,7 +12,9 @@ import numpy as np
 from lamet_agent.contract import CheckContext, Depends, Issue, Provides, Recommends, Source, Value, stage_job_rules
 from lamet_agent.kernels import load_renormalization_kernel
 from lamet_agent.ui import warning
+from lamet_agent.stages.renormalization import _zo_contract
 from lamet_agent.stages._priors import valid_prior_overrides
+from lamet_agent.stages.renormalization._wilson_factor import parse_wilson_priors
 
 
 def _annotation_accepts(annotation: Any, value: Any) -> bool:
@@ -111,8 +113,16 @@ def _nonnegative_finite(value: int | float) -> bool:
 # ruff: disable[E501]
 # fmt: off
 PARAM_RULES = (
+    Provides("", "wilson_loop", "strategy", physics="Fit and apply a fixed central Wilson-loop denominator."),
+    Depends("wilson_loop", "type", physics="Fit a central factor or apply it to paired matrix elements."),
+    Value("wilson_loop.type", Literal["fit", "apply"], physics="Wilson fit and application are separate jobs."),
+    Provides("wilson_loop", "fit", "wilson_loop.type", physics="Fit the raw-configuration Wilson mean."),
+    Provides("wilson_loop", "apply", "wilson_loop.type", physics="Average four fitted channels and divide by the Wilson factor."),
+    Depends("wilson_loop.fit", "settings", physics="Explicit C32P23 geometry, fit window, priors, and ZO."),
+    Value("wilson_loop.fit.settings", dict, physics="Wilson fit settings are validated together with their geometry."),
+
     Depends("", "strategy", physics="Renormalization factors are either supplied through an external denominator or extracted by fitting reference matrix elements in the self-renormalization workflow."),
-    Value("strategy", Literal["external_denominator", "self_renormalization", "tmd_ratio"], physics="Selects external factors, self-renormalization, or the Coulomb-gauge TMD ratio prescription."),
+    Value("strategy", Literal["external_denominator", "self_renormalization", "single_spacing_self_renormalization", "tmd_ratio", "wilson_loop", "tmd_zo"], physics="Selects external factors, multi-spacing or single-spacing self-renormalization, TMD ratios, Wilson-loop or residual GI TMD Z_O extraction."),
     Provides("", "external_denominator", "strategy", physics="External-denominator jobs apply a renormalization factor determined outside this workflow to the target matrix element."),
     Provides("", "self_renormalization", "strategy", physics="Self-renormalization jobs extract a reusable factor from reference matrix elements and apply it to target matrix elements."),
     Provides("", "tmd_ratio", "strategy", physics="TMD ratios retain the common local-current and zero-momentum reference uncertainties."),
@@ -129,7 +139,11 @@ PARAM_RULES = (
     Depends("external_denominator", "scheme", physics="The external scheme determines how the supplied renormalization factor is interpreted across the short- and long-distance regions."),
     Recommends("external_denominator", "type", physics="External factors are not fitted in this stage, so external-denominator jobs use type='apply'.", default="apply"),
     Value("external_denominator.type", Literal["apply"], physics="External-denominator jobs apply an authored renormalization prescription rather than fitting one."),
-    Value("external_denominator.scheme", Literal["ratio", "hybrid", "msbar"], physics="The supplied denominator represents the selected ratio, hybrid, or MSbar renormalization prescription."),
+    Value("external_denominator.scheme", Literal["ratio", "hybrid", "msbar", "ri_mom"], physics="The supplied factor represents the selected ratio, hybrid, MSbar, or RI/MOM renormalization prescription."),
+    Provides("external_denominator", "ratio", "external_denominator.scheme", physics="External ratio jobs apply a supplied denominator to the target matrix element."),
+    Provides("external_denominator", "ri_mom", "external_denominator.scheme", physics="RI/MOM multiplies the target by the external complex Z(z) table."),
+    Recommends("external_denominator.ri_mom", "conjugate", physics="Conjugate the bare target before multiplying by the supplied complex Z(z).", default=True),
+    Value("external_denominator.ri_mom.conjugate", bool, physics="RI/MOM application may conjugate the bare matrix element before multiplication by Z(z)."),
     Provides("external_denominator", "hybrid", "external_denominator.scheme", physics="External hybrid renormalization separates perturbative short-distance treatment from predominantly nonperturbative long-distance mass subtraction."),
     Depends("external_denominator.hybrid", "zs_fm", physics="The switching distance marks the boundary between the short-range and long-range hybrid prescriptions."),
     Depends("external_denominator.hybrid", "m0_gev", physics="The long-distance hybrid correction includes an explicit renormalon-related linear mass contribution."),
@@ -171,9 +185,48 @@ PARAM_RULES = (
     Value("self_renormalization.hybrid.zs_fm", (int, float), physics="The self-hybrid switching distance is a finite positive physical distance in fm and must lie on the z grid.", validator=_positive),
 )
 
+_SINGLE = "single_spacing_self_renormalization"
+_SINGLE_PHYSICS = "arXiv:2312.10829 fits a long-distance mass and a short-distance residual mass at one lattice spacing; their sum enters the collinear PDF/GPD hybrid ratio."
+PARAM_RULES += (
+    Provides("", _SINGLE, "strategy", physics=_SINGLE_PHYSICS),
+    Depends(_SINGLE, "type", physics=_SINGLE_PHYSICS),
+    Value(f"{_SINGLE}.type", Literal["fit", "apply"], physics=_SINGLE_PHYSICS),
+    Recommends(_SINGLE, "scheme", default="hybrid", physics=_SINGLE_PHYSICS),
+    Value(f"{_SINGLE}.scheme", Literal["hybrid"], physics=_SINGLE_PHYSICS),
+    Provides(_SINGLE, "fit", f"{_SINGLE}.type", physics=_SINGLE_PHYSICS),
+    Provides(_SINGLE, "apply", f"{_SINGLE}.type", physics=_SINGLE_PHYSICS),
+    Depends(f"{_SINGLE}.fit", "kernel_id", physics="The zero-momentum PDF Wilson coefficient fixes the residual mass prescription."),
+    Value(f"{_SINGLE}.fit.kernel_id", str, physics=_SINGLE_PHYSICS),
+    Depends(f"{_SINGLE}.fit", "mu", physics=_SINGLE_PHYSICS),
+    Value(f"{_SINGLE}.fit.mu", (int, float), validator=_positive, physics=_SINGLE_PHYSICS),
+    Recommends(f"{_SINGLE}.fit", "kernel_parameters", default={}, physics=_SINGLE_PHYSICS),
+    Value(f"{_SINGLE}.fit.kernel_parameters", dict, physics=_SINGLE_PHYSICS),
+    Depends(f"{_SINGLE}.fit", "long_distance_window_fm", physics="Explicit two-endpoint window for fitting B exp(-delta_m z); the paper uses [0.54,1.53] fm."),
+    Value(f"{_SINGLE}.fit.long_distance_window_fm", list, physics=_SINGLE_PHYSICS),
+    Depends(f"{_SINGLE}.fit", "short_distance_points_fm", physics="Explicit positive OPE fit points select the residual mass. Interpolate the real reference matrix element, retaining replica covariance."),
+    Value(f"{_SINGLE}.fit.short_distance_points_fm", list, physics=_SINGLE_PHYSICS),
+    Recommends(f"{_SINGLE}.fit", "svdcut", default=1e-10, physics=_SINGLE_PHYSICS),
+    Value(f"{_SINGLE}.fit.svdcut", (int, float), validator=lambda v: 0 < v < 1, physics=_SINGLE_PHYSICS),
+    Recommends(f"{_SINGLE}.fit", "scan_centers_fm", default=[], physics="Diagnostic three-point mass scan; no automatic plateau selection."),
+    Value(f"{_SINGLE}.fit.scan_centers_fm", list, physics=_SINGLE_PHYSICS),
+    Recommends(f"{_SINGLE}.fit", "scan_half_width_fm", default=0.02, physics="Paper's local fit points are z-0.02, z, z+0.02 fm."),
+    Value(f"{_SINGLE}.fit.scan_half_width_fm", (int, float), validator=_positive, physics=_SINGLE_PHYSICS),
+    Depends(f"{_SINGLE}.apply", "zs_fm", physics=_SINGLE_PHYSICS),
+    Value(f"{_SINGLE}.apply.zs_fm", (int, float), validator=_positive, physics=_SINGLE_PHYSICS),
+)
+
 INPUT_RULES = ()
 
 JOB_CONDITIONAL_RULES = (
+    Depends("wilson_loop.fit", "inputs", physics="Wilson fitting consumes raw configurations."),
+    Depends("wilson_loop.fit.inputs", "raw", physics="Raw Wilson text or HDF5 input."),
+    Source("wilson_loop.fit.inputs.raw", physics="Wilson measurements with explicit configuration and geometry axes."),
+    Depends("wilson_loop.apply", "inputs", physics="Apply the fitted factor to paired channel outputs."),
+    Depends("wilson_loop.apply.inputs", "targets", physics="Four gtg5/gzg5 x zdir0/zdir1 fit outputs."),
+    Source("wilson_loop.apply.inputs.targets", allow_list=True, physics="Paired bootstrap channels averaged after fitting."),
+    Depends("wilson_loop.apply.inputs", "denominator", physics="A fixed central Wilson denominator."),
+    Source("wilson_loop.apply.inputs.denominator", physics="The preceding Wilson factor or an external NetCDF factor."),
+
     Depends("tmd_ratio", "inputs", physics="TMD normalization consumes explicit sample-bearing sources."),
     Depends("tmd_ratio.inputs", "target", physics="The matrix element being normalized is explicit."),
     Source("tmd_ratio.inputs.target", physics="The target is an earlier job or NetCDF artifact."),
@@ -191,9 +244,19 @@ JOB_CONDITIONAL_RULES = (
     Source("tmd_ratio.apply.inputs.denominator", physics="The reference is an earlier job or NetCDF artifact."),
     Depends("external_denominator", "inputs", physics="External renormalization applies the supplied denominator factor to one target matrix element."),
     Depends("external_denominator.inputs", "target", physics="The target is the bare matrix element selected for renormalization."),
-    Depends("external_denominator.inputs", "denominator", physics="The denominator is the externally determined renormalization factor, supplied as a coordinate-dependent source or a nonzero constant."),
+    Depends("external_denominator.ratio", "inputs", physics="External ratio job inputs are explicit."),
+    Depends("external_denominator.ratio.inputs", "denominator", physics="The external ratio denominator is explicit."),
+    Depends("external_denominator.hybrid", "inputs", physics="External hybrid job inputs are explicit."),
+    Depends("external_denominator.hybrid.inputs", "denominator", physics="The short-distance hybrid denominator is explicit."),
+    Depends("external_denominator.msbar", "inputs", physics="External MSbar job inputs are explicit."),
+    Depends("external_denominator.msbar.inputs", "denominator", physics="The external MSbar denominator is explicit."),
+    Depends("external_denominator.ri_mom", "inputs", physics="External RI/MOM job inputs are explicit."),
+    Depends("external_denominator.ri_mom.inputs", "z_factor", physics="The external RI/MOM Z(z) table is explicit."),
     Source("external_denominator.inputs.target", physics="The target comes from one prior job or external file source."),
-    Source("external_denominator.inputs.denominator", physics="The external renormalization factor comes from one prior job, file, or nonzero constant.", allow_constant=True),
+    Source("external_denominator.ratio.inputs.denominator", physics="The external ratio denominator comes from one prior job, file, or nonzero constant.", allow_constant=True),
+    Source("external_denominator.hybrid.inputs.denominator", physics="The external hybrid denominator comes from one prior job, file, or nonzero constant.", allow_constant=True),
+    Source("external_denominator.msbar.inputs.denominator", physics="The external MSbar denominator comes from one prior job, file, or nonzero constant.", allow_constant=True),
+    Source("external_denominator.ri_mom.inputs.z_factor", physics="The RI/MOM Z(z) table is an external text file.", allow_job=False),
     Depends("self_renormalization.fit", "inputs", physics="Self-renormalization fitting extracts a reusable factor from reference matrix elements at multiple lattice spacings."),
     Depends("self_renormalization.fit.inputs", "reference", physics="The reference matrix elements used to extract the factor must be explicit."),
     Source("self_renormalization.fit.inputs.reference", physics="The fit reference is one (a,z) source or an ordered source list at different lattice spacings sharing the physical z grid.", allow_list=True),
@@ -209,8 +272,28 @@ JOB_CONDITIONAL_RULES = (
 # fmt: on
 # ruff: enable[E501]
 
+JOB_CONDITIONAL_RULES += (
+    Depends(f"{_SINGLE}.fit", "inputs", physics=_SINGLE_PHYSICS),
+    Depends(f"{_SINGLE}.fit.inputs", "reference", physics=_SINGLE_PHYSICS),
+    Source(
+        f"{_SINGLE}.fit.inputs.reference",
+        physics="One positive real zero-momentum gauge-invariant gamma-t PDF reference at one lattice spacing.",
+    ),
+    Depends(f"{_SINGLE}.apply", "inputs", physics=_SINGLE_PHYSICS),
+    Depends(f"{_SINGLE}.apply.inputs", "target", physics=_SINGLE_PHYSICS),
+    Depends(f"{_SINGLE}.apply.inputs", "denominator", physics=_SINGLE_PHYSICS),
+    Depends(f"{_SINGLE}.apply.inputs", "masses", physics=_SINGLE_PHYSICS),
+    Source(
+        f"{_SINGLE}.apply.inputs.target", physics="A collinear unpolarized PDF or GPD with the same lattice operator."
+    ),
+    Source(f"{_SINGLE}.apply.inputs.denominator", physics="The zero-momentum reference used in the mass fit."),
+    Source(f"{_SINGLE}.apply.inputs.masses", physics="Sample-bearing output of a single-spacing mass fit."),
+)
+
 
 def check_path(context: CheckContext) -> Issue | None:
+    if context.params.get("strategy") in {"wilson_loop", "tmd_zo"}:
+        return None
     physics = (
         "Only declared renormalization strategy, type, and scheme combinations define a valid numerical path; "
         "the renormalon-related mass term is extracted by fitting and supplied when applying the factor."
@@ -218,8 +301,20 @@ def check_path(context: CheckContext) -> Issue | None:
     params = context.params
     strategy = params.get("strategy")
     job_type = params.get("type")
+    if strategy == _SINGLE:
+        if job_type == "fit" and params.get("normalization"):
+            return Issue(
+                "normalization",
+                "must be false for the mass fit; constant reference normalization is fitted",
+                _SINGLE_PHYSICS,
+            )
+        return None
     if strategy == "tmd_ratio" and params.get("normalization"):
         return Issue("normalization", "must be false for explicit TMD local-current normalization", physics)
+    if strategy == "external_denominator" and params.get("scheme") == "ri_mom" and params.get("normalization"):
+        return Issue("normalization", "must be false for RI/MOM factor application", physics)
+    if "conjugate" in params and (strategy != "external_denominator" or params.get("scheme") != "ri_mom"):
+        return Issue("conjugate", "is valid only for external_denominator with scheme='ri_mom'", physics)
     if job_type == "fit" and strategy != "self_renormalization":
         return Issue("type", "fit is available only for self_renormalization", physics)
     if job_type == "fit" and "d" not in params:
@@ -236,6 +331,8 @@ def check_hybrid(context: CheckContext) -> Issue | None:
         "Hybrid renormalization separates short- and long-distance treatments at an explicit switching distance; "
         "the external branch also requires its mass-subtraction parameters and coordinate-dependent denominator."
     )
+    if params.get("strategy") == _SINGLE and params.get("type") == "fit":
+        return None
     if params.get("scheme") == "hybrid":
         missing = ["zs_fm"] if "zs_fm" not in params else []
         if missing:
@@ -252,6 +349,8 @@ def check_hybrid(context: CheckContext) -> Issue | None:
 
 
 def check_inputs(context: CheckContext) -> Issue | None:
+    if context.params.get("strategy") in {"wilson_loop", "tmd_zo"}:
+        return None
     physics = (
         "The strategy, job type, and scheme determine whether target, denominator, reference, and fitted factor roles "
         "are physically required; no additional input roles are meaningful."
@@ -261,10 +360,13 @@ def check_inputs(context: CheckContext) -> Issue | None:
     scheme = params.get("scheme")
     job_type = params.get("type")
     expected = (
-        {"target", "denominator" if params.get("operation") == "apply" else "local"}
+        {"target", "denominator", "masses"}
+        if strategy == _SINGLE and job_type == "apply"
+        else {"target", "denominator" if params.get("operation") == "apply" else "local"}
         if strategy == "tmd_ratio"
-        else
-        {"target", "denominator"}
+        else {"target", "z_factor"}
+        if strategy == "external_denominator" and scheme == "ri_mom"
+        else {"target", "denominator"}
         if strategy == "external_denominator"
         else {"reference"}
         if job_type == "fit"
@@ -308,7 +410,7 @@ def check_inputs(context: CheckContext) -> Issue | None:
 
 def check_kernel(context: CheckContext) -> list[Issue] | Issue | None:
     params = context.params
-    if params.get("strategy") != "self_renormalization":
+    if params.get("strategy") not in {"self_renormalization", _SINGLE}:
         return None
     kernel_id = params.get("kernel_id")
     if not isinstance(kernel_id, str):
@@ -332,7 +434,11 @@ def check_kernel(context: CheckContext) -> list[Issue] | Issue | None:
 
 
 def _check_scale(context: CheckContext) -> Issue | None:
+    if context.params.get("strategy") in {"wilson_loop", "tmd_zo"}:
+        return None
     params = context.params
+    if params.get("strategy") == _SINGLE:
+        return None  # The fit declares mu; application inherits its exact prescription.
     scheme = params.get("scheme")
     strategy = params.get("strategy")
     is_fit = params.get("type") == "fit"
@@ -354,6 +460,94 @@ def _check_scale(context: CheckContext) -> Issue | None:
     return None
 
 
+def check_wilson(context: CheckContext) -> list[Issue]:
+    """Validate the fixed-central C32P23 Wilson prescription before executing a job."""
+    params = context.params
+    if params.get("strategy") != "wilson_loop":
+        return []
+    physics = "Preserve paired bootstrap samples and divide by one fitted central Wilson denominator."
+    issues = []
+
+    def require(ok, path, message):
+        if not ok:
+            issues.append(Issue(path, message, physics))
+
+    def number(value, positive=False):
+        return type(value) in (int, float) and math.isfinite(value) and (not positive or value > 0)
+
+    meta = context.manifest["metadata"]
+    require(meta["target_observable"] in {"tmdwf", "tmd"}, "strategy", "requires target_observable=tmdwf")
+    require(meta["resample_mode"] == "bootstrap" and meta["bin_size"] == 1,
+            "strategy", "requires paired bootstrap samples and bin_size=1")
+    require(params.get("normalization") is False, "normalization", "Wilson application must not normalize at z=0")
+    fit = params.get("type") == "fit"
+    roles = {"raw"} if fit else {"targets", "denominator"}
+    require(set(context.inputs) == roles, "inputs", f"requires exactly {sorted(roles)}")
+    if not fit:
+        require(isinstance(context.inputs.get("targets"), list) and len(context.inputs["targets"]) == 4,
+                "inputs.targets", "requires four source/direction fits")
+        return issues
+    cfg = params.get("settings", {})
+    fields = {"b", "a_fm", "L", "ZO", "fit_start", "fit_stop", "priors", "svdcut"}
+    if not isinstance(cfg, dict):
+        return [*issues, Issue("settings", "must be an object", physics)]
+    require(set(cfg) == fields, "settings", f"requires exactly {sorted(fields)}")
+    if set(cfg) != fields:
+        return issues
+    for field in ("a_fm", "ZO", "svdcut"):
+        require(number(cfg[field], True), f"settings.{field}", "must be finite and positive")
+    require(type(cfg["b"]) is int and 1 <= cfg["b"] <= 10, "settings.b", "supported range is 1..10")
+    valid = all(type(cfg[k]) is int for k in ("fit_start", "fit_stop", "L"))
+    require(valid and 0 <= cfg["fit_start"] < cfg["fit_stop"] <= 26 and cfg["L"] >= 0,
+            "settings.fit_start", "requires an ordered window in 0..26 and nonnegative L")
+    try:
+        parse_wilson_priors(cfg["priors"])
+    except ValueError as exc:
+        issues.append(Issue("settings.priors", str(exc), physics))
+    return issues
+
+
+def check_single_spacing(context: CheckContext) -> list[Issue]:
+    params = context.params
+    if params.get("strategy") != _SINGLE:
+        return []
+    issues = []
+    if params.get("type") == "fit":
+        for name, minimum in (("long_distance_window_fm", 2), ("short_distance_points_fm", 3), ("scan_centers_fm", 0)):
+            values = params.get(name)
+            if not isinstance(values, list):
+                continue
+            valid = (
+                len(values) >= minimum
+                and all(type(v) in (int, float) and _positive(v) for v in values)
+                and all(a < b for a, b in zip(values, values[1:]))
+            )
+            if name == "long_distance_window_fm":
+                valid = valid and len(values) == 2
+            if not valid:
+                issues.append(Issue(name, "requires strictly increasing finite positive coordinates", _SINGLE_PHYSICS))
+        kernel = params.get("kernel_id", "")
+        if isinstance(kernel, str) and not kernel.startswith("z_msbar_pdf_"):
+            issues.append(
+                Issue("kernel_id", "requires a zero-momentum unpolarized PDF Wilson coefficient", _SINGLE_PHYSICS)
+            )
+        options = params.get("kernel_parameters", {})
+        if isinstance(options, dict) and {"mu", "z_fm"}.intersection(options):
+            issues.append(Issue("kernel_parameters", "must not override mu or z_fm", _SINGLE_PHYSICS))
+    return issues
+
+
+PARAM_RULES += _zo_contract.PARAM_RULES
+JOB_CONDITIONAL_RULES += _zo_contract.INPUT_RULES
 JOB_RULES = stage_job_rules(PARAM_RULES, INPUT_RULES, JOB_CONDITIONAL_RULES)
 
-CHECKS = (check_path, check_hybrid, check_inputs, check_kernel, _check_scale)
+CHECKS = (
+    _zo_contract.check,
+    check_wilson,
+    check_path,
+    check_hybrid,
+    check_inputs,
+    check_kernel,
+    _check_scale,
+    check_single_spacing,
+)

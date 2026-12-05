@@ -177,12 +177,40 @@ def test_correlator_stage_report_contains_method_candidates_and_artifacts(tmp_pa
     assert "[output.nc](ca/output.nc)" in text
 
 
+def test_correlator_gpd_report_uses_physical_z_coordinate(tmp_path: Path) -> None:
+    from lamet_agent.stages.correlator_analysis.reporting import write_stage_report
+
+    stage = tmp_path / "01_correlator_analysis"
+    output = EnsembleData(
+        _TEST_ENSEMBLE,
+        "bootstrap",
+        list(np.ones((2, 2, 2, 3), dtype=complex)),
+        ["gpd", "flavor", "z"],
+        {"gpd": ["H", "E"], "flavor": ["u-d", "u+d"], "z": [0.0, 0.1, 0.2]},
+        attrs={"target_observable": "gpd", "sample_error_mode": "covariance"},
+    )
+    record = _record(
+        stage,
+        "gpd_raw",
+        params={"analysis_method": "gpd_decomposition"},
+        output=output,
+        summary={"result": "gpd_h_e", "diagnostics": {}, "artifacts": ["output.nc"]},
+    )
+
+    text = write_stage_report(records=(record,), artifact_directory=stage).read_text(encoding="utf-8")
+
+    assert "3 points from $z=0$ to $z=0.2$" in text
+
+
 @pytest.mark.parametrize("mode", ["original", "center_posterior"])
 def test_correlator_report_distinguishes_authored_replica_and_chain_priors(tmp_path: Path, mode: str) -> None:
     from lamet_agent.stages.correlator_analysis.reporting import _prior_control_lines
 
     record = _record(
-        tmp_path, "ca", output=_data(), summary={"artifacts": []},
+        tmp_path,
+        "ca",
+        output=_data(),
+        summary={"artifacts": []},
         params={
             "fit_scope": ["2pt", "3pt_over_2pt"],
             "prior_width": [0.5, 1.0],
@@ -636,12 +664,14 @@ def test_dispersion_priors_are_combined_across_jobs_and_conflicts_are_reported(t
     ensemble = EnsembleInfo("HISQ", "HISQa060_X", 0.06, 0.06, 48, 64, 0.3)
     records = [
         _correlator_dispersion_record(tmp_path, f"p{index}", ensemble, momentum, samples)
-        for index, (momentum, samples) in enumerate([
-            (0.0, [0.090, 0.092, 0.089, 0.091]),
-            (0.86, [0.280, 0.285, 0.275, 0.282]),
-            (1.72, [0.530, 0.540, 0.520, 0.535]),
-            (2.15, [0.690, 0.700, 0.680, 0.695]),
-        ])
+        for index, (momentum, samples) in enumerate(
+            [
+                (0.0, [0.090, 0.092, 0.089, 0.091]),
+                (0.86, [0.280, 0.285, 0.275, 0.282]),
+                (1.72, [0.530, 0.540, 0.520, 0.535]),
+                (2.15, [0.690, 0.700, 0.680, 0.695]),
+            ]
+        )
     ]
     records[0].params["priors"] = {"k2": "1.1(0.1)", "unused": "9(1)"}
     records[1].params["priors"] = {"k2": "0.9(0.1)" if conflict else "1.10(10)"}
@@ -680,10 +710,15 @@ def test_renormalization_discrete_effect_requires_distinct_spacings(tmp_path: Pa
             {"z": [0, 1]},
             attrs={"momentum": "PX4PY4PZ0"},
         )
-        records.append(_record(
-            tmp_path, job_id, params={"type": "apply", "scheme": scheme},
-            output=output, summary={"artifacts": []},
-        ))
+        records.append(
+            _record(
+                tmp_path,
+                job_id,
+                params={"type": "apply", "scheme": scheme},
+                output=output,
+                summary={"artifacts": []},
+            )
+        )
 
     text = "\n".join(_grouped_overlay_lines(tuple(records), tmp_path))
 
@@ -737,6 +772,43 @@ def test_renormalization_stage_report_contains_scheme_formula(tmp_path: Path) ->
     assert "Field Definitions" not in text
     assert "Parameters and Provenance" not in text
     assert "| job | artifact |" not in text
+
+
+def test_renormalization_report_combines_wilson_and_residual_zo_sections(tmp_path: Path) -> None:
+    from lamet_agent.stages.renormalization.reporting import write_stage_report
+
+    stage = tmp_path / "02_renormalization"
+    output = EnsembleData(_TEST_ENSEMBLE, "bootstrap", [[1.0], [1.1]], ["z"], {"z": [0.1]})
+    wilson = _record(
+        stage,
+        "wilson_fit",
+        params={"strategy": "wilson_loop", "type": "fit"},
+        output=output,
+        summary={"diagnostics": {"Q": 0.7, "configuration_count": 100}, "artifacts": []},
+    )
+    zo = _record(
+        stage,
+        "zo_fit",
+        params={"strategy": "tmd_zo", "type": "fit"},
+        output=output,
+        summary={
+            "diagnostics": {
+                "scale_factors": [1.0],
+                "Z_O": [1.02],
+                "statistical_errors": [0.01],
+                "scale_envelope": 0.02,
+                "points_fm": [[0.0, 0.16], [0.08, 0.24]],
+                "window_diagnostic": {"automatic_plateau_validation": False},
+                "settings": {"mu": 2.0},
+            },
+            "artifacts": [],
+        },
+    )
+    text = write_stage_report(records=(wilson, zo), artifact_directory=stage).read_text(encoding="utf-8")
+
+    assert "## Wilson-loop prescription" in text
+    assert "## Residual TMD Z_O" in text
+    assert "wilson_fit" in text and "zo_fit" in text
 
 
 def test_renormalization_report_uses_physical_labels_and_fit_figures(tmp_path: Path) -> None:
@@ -804,6 +876,7 @@ def test_fourier_stage_report_contains_tail_and_selection(tmp_path: Path) -> Non
         {"x": [-0.2, 0.2]},
         attrs={
             "momentum_gev": 1.72,
+            "longitudinal_direction": "[0,0,1]",
             "gfix": "GI",
             "parton": "quark",
             "sector": "full",
@@ -962,8 +1035,10 @@ def test_stage_overlay_splits_crowded_series_into_even_figures(tmp_path: Path) -
     assert "renormalization_overview_2.svg" in text
     assert "renormalization_overview_1.pdf" in text
     assert not (tmp_path / "plots" / "renormalization_overview.svg").exists()
-    assert "job_0" in first and "job_4" in first and "job_5" not in first
-    assert "job_5" in second and "job_8" in second and "job_0" not in second
+    for index in range(9):
+        label = rf"$P={1.0 + 0.05 * index:.2f}\,\mathrm{{GeV}}$"
+        assert (label in first) == (index < 5)
+        assert (label in second) == (index >= 5)
     assert r"$x$" in first
     assert "overlay" in first
 
@@ -1027,6 +1102,60 @@ def test_matching_stage_report_embeds_shipped_kernel_document(tmp_path: Path) ->
     overview_svg = (stage / "plots" / "matching_overview.svg").read_text(encoding="utf-8")
     assert "FillBetweenPolyCollection" in overview_svg
     assert r"$x$" in overview_svg
+
+
+def test_ri_mom_report_labels_subtraction_and_target_scales(tmp_path: Path) -> None:
+    from lamet_agent.stages.matching.reporting import write_stage_report
+
+    quasi = _data(
+        attrs={
+            "momentum_gev": 2.0,
+            "output_scale": 1.0,
+            "source_component": "both",
+            "output_component": "both",
+            "target_observable": "gpd",
+            "xi": 0.0,
+            "renormalization_scheme": "ri_mom",
+        }
+    )
+    output = _data(
+        attrs={
+            "momentum_gev": 2.0,
+            "output_scale": 1.0,
+            "source_component": "both",
+            "output_component": "both",
+            "kernel_id": "quark_gpd_gi_gt_ri_mom_nlo",
+            "renormalization_scheme": "msbar",
+            "input_renormalization_scheme": "ri_mom",
+            "output_renormalization_scheme": "msbar",
+            "ri_mom_projector": "pslash",
+            "lattice_spacing_fm": 0.1,
+        }
+    )
+    params = {
+        "order": "nlo",
+        "resummation": "",
+        "mu": 2.0,
+        "kernel_parameters": {"mu_r_lattice": 1.5, "pz_r_lattice": 1.0, "inversion": "first_order"},
+    }
+    path = write_stage_report(
+        records=(
+            _record(
+                tmp_path / "04_matching",
+                "ri_match",
+                params=params,
+                inputs={"quasi": quasi},
+                output=output,
+                summary={"diagnostics": {}, "artifacts": ["output.nc"]},
+            ),
+        ),
+        artifact_directory=tmp_path / "04_matching",
+    )
+    report = path.read_text(encoding="utf-8")
+    assert "RI'/MOM subtraction point" in report
+    assert "$a\\mu_R=1.5$" in report
+    assert "$\\mu_R=2.9599$ GeV" in report
+    assert "MSbar target scale | 2 GeV" in report
 
 
 @pytest.mark.parametrize("named_priors", [False, True])

@@ -63,13 +63,15 @@ lamet-agent run examples/pion_pdf_cg_manifest.json \
 
 ### Example manifests
 
-| Manifest                                     | Workflow                                                       | Data reference                                                                        |
+| Manifest or recipe                          | Workflow                                                       | Data reference                                                                        |
 | -------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
 | `examples/pion_pdf_cg_manifest.json`         | Coulomb-gauge pion PDF, least-squares correlator analysis.     | [data_pion_pdf_cg.zip](https://download:protonpdf@149.28.115.134:43999/data_pion_pdf_cg.zip)[^1]         |
 | `examples/pion_pdf_cg_lanczos_manifest.json` | Coulomb-gauge pion PDF with nested-bootstrap Lanczos analysis. | [data_pion_pdf_cg.zip](https://download:protonpdf@149.28.115.134:43999/data_pion_pdf_cg_lanczos.zip)[^1] |
 | `examples/pion_pdf_gi_manifest.json`         | Gauge-invariant pion PDF.                                      | [data_pion_pdf_gi.zip](https://download:protonpdf@149.28.115.134:43999/data_pion_pdf_gi.zip)[^1]         |
 | `examples/pion_da_gi_manifest.json`          | Gauge-invariant pion DA with systematic variants.              | [data_pion_da_gi.zip](https://download:protonpdf@149.28.115.134:43999/data_pion_da_gi.zip)[^2]           |
 | `examples/kaon_da_gi_manifest.json`          | Gauge-invariant kaon DA with systematic variants.              | [data_kaon_da_gi.zip](https://download:protonpdf@149.28.115.134:43999/data_kaon_da_gi.zip)[^2]           |
+| `examples/c32p23_native_p4_p1_2_b1.json`     | C32P23 bootstrap TMDWF through correlator, renormalization, and Fourier stages. | External C32P23 data; see `notes/cs_kernel_gi.md`. |
+| `examples/cs_kernel.json`                    | C32P23 GI CSK recipe using the native pipeline and pairwise soft analysis. | External C32P23 bootstrap HDF5. |
 
 Other example archives are on the same host; pick the zip that matches the
 `data_*` directory used by that manifest (`data_pion_pdf_cg`,
@@ -309,6 +311,40 @@ The subleading evolution and the two-amplitude product are consistently expanded
 through NNLO in RG counting.
 See [the NNNLL formula and example](lamet_agent/kernels/tmd/cg_nnnll.md).
 This selector does not upgrade the separate TMD hard factors or pipeline order controls.
+
+### Fourier tail-fit minimum distance
+
+All Fourier tail-fit windows require an effective `zmin_fm >= 0.5` fm,
+including PDF, DA, GPD, and any TMD tail fit using the shared tail workflow.
+The check applies after `tail_window_step_offset` shifts the lower boundary
+by measured physical z-grid intervals, including for systematic variants.
+Initial and retry recommendations use measured grid points satisfying this
+shifted bound. Exactly 0.5 fm is allowed; invalid authored ranges raise an error.
+Each model/order must also have more measured real-valued observations than
+fit parameters: `N_z > N_parameters` for one fitted component, or
+`2*N_z > N_parameters` for a joint real/imaginary fit, with at least two
+positive-z points. This is checked in the range scan, the later model scan,
+and direct tail-fit calls. Reflected points, replicas, and priors add no
+observations. Diagnostics report `n_observations`, `n_parameters`, and their
+difference `data_dof`, separately from the fitter's Bayesian `dof`.
+The tail mass gap `Lambda + Lambda0_gev` has a default Gaussian prior
+`0.5 +/- 0.3 GeV` and a hard positive domain (`> 0 GeV`). The width is in
+physical GeV, and the mass-gap prior remains fixed during posterior-prior
+refinement. See [Fourier priors](docs/fit-priors.md#fourier-tails) for the
+residual-parameter convention and Python overrides.
+The bound concerns |z| in the fitted tail; measured short-distance data remain
+in the Fourier transform. The current `strategy="tmd"` direct/tapered TMDWF
+and TMDPDF transforms do not fit a tail and therefore have no `zmin_fm` cut.
+
+The positive mass-gap prior damps the oscillation envelope; it does not remove
+physical phases or require a monotonic matrix element. Monotonic-range search
+is no longer part of the tail-range policy. Fourier fits require an explicit
+`sample_error_mode` consistent with the manifest. The pion PDF manifests
+`pion_pdf_gi_manifest.json`, `pion_pdf_cg_manifest.json`, and
+`pion_pdf_cg_3to3_manifest.json` use `variance`; the Lanczos manifest
+`pion_pdf_cg_lanczos_manifest.json` uses `covariance`. See the
+[DA/PDF/GPD/TMD test reports](docs/fourier-tail-test-reports.md)
+for numerical checks and the current TMD limitations.
 
 ## Intermediate Data (NetCDF)
 
@@ -614,3 +650,18 @@ hard modulus/phase, and soft matrices before the cut product and signed DGLAP.
 Both new modes default to fractional sharp-cut cell integration; `point` is
 available for reference comparisons. See the companion kernel documents for
 regulator defaults, scale guards, and the finite-cut matching limitation.
+
+### Residual GI TMD renormalization
+
+Extract and apply a single-spacing residual `Z_O` after Wilson-loop division with
+`strategy="tmd_zo"`. See [the TMD Z_O guide](docs/tmd-zo-extraction.md) for the
+NLO and notebook NNLO boundary coefficients, order-matched NLL/NNLL RGR evolution,
+normalization contract, correlated averaging and scale variations.
+
+## Single-spacing collinear renormalization
+
+The renormalization stage supports `strategy: "single_spacing_self_renormalization"`
+for gauge-invariant gamma-t quark PDFs and GPDs, following arXiv:2312.10829.
+Fit a zero-momentum PDF reference at one lattice spacing, then apply the
+sample-bearing mass subtraction in the hybrid-ratio scheme. See
+[the prescription, inputs, and manifest example](docs/single-spacing-self-renormalization.md).
