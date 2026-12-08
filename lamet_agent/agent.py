@@ -21,7 +21,7 @@ from typing import Any, Callable, Literal, Mapping, Sequence, get_args, get_orig
 import numpy as np
 
 from .llm import (
-    InvalidResponseError, LlmBackend, Message, ResponseContract, _receive_response,
+    InvalidResponseError, LlmBackend, Message, OfflineBackend, ResponseContract, _receive_response,
 )
 from .manifest import Job, Manifest, _load_stage_contract, load_manifest
 from .parallel._pool import _ParallelPool
@@ -1031,6 +1031,11 @@ class _AgentSession:
 
             inspected = inspect_results(context)
             run_consistency(context)
+            if isinstance(self.backend, OfflineBackend):
+                from .stages.review._offline import run as run_offline_review
+
+                run_offline_review(context)
+                return self._finish_context(context, llm_turns=0)
             literature = list_literature(context)
             context.state["review_preflight"] = {
                 "results": inspected.get("results", []),
@@ -1418,7 +1423,8 @@ class _AgentSession:
                 )
                 bundle = self._stage_bundles.get(stage_id)
                 if bundle is None:
-                    if stage_id in _WORKFLOW_STAGES:
+                    offline_review = stage_id == "review" and isinstance(self.backend, OfflineBackend)
+                    if stage_id in _WORKFLOW_STAGES or offline_review:
                         tools, static_prompt, digest = [], "", ""
                     else:
                         tools = _discover_tools(stage_id, stage_root=self.stage_root)

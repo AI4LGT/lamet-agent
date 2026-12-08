@@ -64,16 +64,21 @@ def test_resolver_rejects_ri_mom_outside_zero_xi_gpd_support(attrs):
         matching_kernel_id(attrs, order="nlo")
 
 
-def test_full_grid_plus_prescription_is_kept_before_output_row_selection():
+@pytest.mark.parametrize("mode", ["inverse", "first_order"])
+def test_full_grid_plus_prescription_is_kept_before_output_row_selection(mode):
     kernel = load_kernel(KERNEL_ID)
     x_in = np.linspace(-1.0, 1.0, 40)
     args = _kernel_args()
-    full_inverse = kernel(x_in, x_in, **args)
+    full = kernel(x_in, x_in, inversion=mode, **args)
     selected_x = x_in[7:33]
-    selected = kernel(selected_x, x_in, **args)
-    np.testing.assert_allclose(selected, full_inverse[7:33], rtol=0.0, atol=1e-13)
+    selected = kernel(selected_x, x_in, inversion=mode, **args)
+    np.testing.assert_allclose(selected, full[7:33], rtol=0.0, atol=1e-13)
 
-    matching = np.linalg.inv(full_inverse)
+    exterior = (np.abs(x_in) >= 0.5).astype(float)
+    interior = np.abs(selected_x) < 0.5
+    assert np.max(np.abs((selected @ exterior)[interior])) > 1e-4
+    np.testing.assert_allclose(selected @ exterior, (full @ exterior)[7:33], atol=1e-13)
+    matching = np.linalg.inv(full) if mode == "inverse" else 2 * np.eye(len(x_in)) - full
     np.testing.assert_allclose(matching.sum(axis=0), np.ones(len(x_in)), rtol=0.0, atol=2e-12)
 
 
@@ -105,11 +110,18 @@ def test_grid_and_ri_scale_domain_are_enforced():
         kernel(np.array([-1.0, 1.0]), np.array([1.0, -1.0]), **_kernel_args())
 
 
-def test_ri_mom_inspection_does_not_inject_skewness():
-    zero_xi = SimpleNamespace(attrs={"target_observable": "gpd", "xi": 0.0})
-    assert _context_kernel_parameters(zero_xi, KERNEL_ID, {}) == {}
-    assert _context_kernel_parameters(zero_xi, KERNEL_ID, {"skewness": 0.0}) == {}
-    assert _context_kernel_parameters(zero_xi, KERNEL_ID, {"skewness": 0.1}) == {}
+def test_ri_mom_inspection_validates_and_binds_subtraction_point():
+    scales = {"mu_r_lattice": 1.95145938007, "pz_r_lattice": 1.0471975512}
+    zero_xi = SimpleNamespace(attrs=_attrs(ri_mom_projector="pslash", **scales))
+    assert _context_kernel_parameters(zero_xi, KERNEL_ID, {}) == scales
+    assert _context_kernel_parameters(zero_xi, KERNEL_ID, {"skewness": 0.0}) == scales
+    with pytest.raises(ValueError, match="xi=0"):
+        _context_kernel_parameters(zero_xi, KERNEL_ID, {"skewness": 0.1})
+    with pytest.raises(ValueError, match="conflicts"):
+        _context_kernel_parameters(zero_xi, KERNEL_ID, {"mu_r_lattice": 2.0})
+    zero_xi.attrs["ri_mom_projector"] = "gamma-t"
+    with pytest.raises(ValueError, match="pslash"):
+        _context_kernel_parameters(zero_xi, KERNEL_ID, {})
 
 
 def test_kernel_uses_the_existing_signature_contract():

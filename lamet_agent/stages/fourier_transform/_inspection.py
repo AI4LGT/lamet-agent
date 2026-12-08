@@ -75,6 +75,8 @@ def derive_conventions(attrs: Mapping[str, object], *, target_observable: str, s
         except KeyError as exc:
             raise ValueError("PDF Fourier sector must be valence, singlet, or full") from exc
     elif target == "gpd":
+        if not polarization and attrs.get("phase_convention") == "Q200 direction and case averaging":
+            polarization = "unpolarized"
         if polarization not in {"unpolarized", "helicity", "transversity"}:
             raise ValueError("GPD Fourier input must carry supported polarization provenance")
         if sector not in {"sea", "valence", "singlet", "full"}:
@@ -335,14 +337,16 @@ def prepare(context: ToolContext) -> tuple[Any, float]:
                     attrs=attrs,
                     name=data.name,
                 )
-            elif source_momentum != sink_momentum:
+            elif (source_momentum != sink_momentum
+                  and data.attrs.get("phase_convention") != "Q200 direction and case averaging"):
                 raise ValueError("non-forward GPD input requires hermitian_partner")
             else:
                 data = complete_signed_z(data, conventions["symmetry"])
                 attrs = dict(data.attrs)
+                completion = "direction_average" if source_momentum != sink_momentum else "single_flow"
                 attrs.update(
                     {
-                        "gpd_completion_mode": "single_flow",
+                        "gpd_completion_mode": completion,
                         "hermitian_partner_id": "",
                         "phase_transfer_gpd": str(context.params["phase_transfer_gpd"]),
                     }

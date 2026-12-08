@@ -292,25 +292,38 @@ def run(context: ToolContext) -> dict[str, object]:
         if isinstance(source, dict):
             source = source.get("file")
         table = np.loadtxt(source, ndmin=2)
+        if (table.shape[1] < 4 or not np.isfinite(table[:, :4]).all()
+                or not np.all(table[:, 0] == table[0, 0]) or np.unique(table[:, 1]).size != len(table)):
+            raise ValueError("RI/MOM requires one finite scale and unique finite z, Re Z, Im Z rows")
+        if target.attrs.get("coord_unit") != "fm":
+            raise ValueError("RI/MOM expects target z in fm")
         spacing = float(target.attrs.get("bz_step_fm", target.ensemble.a_s))
+        if params.get("zmax_lattice") is not None:
+            keep = [z for z in target.coords["z"] if abs(z / spacing) <= params["zmax_lattice"] + 1e-8]
+            if not keep:
+                raise ValueError("zmax_lattice selects no target coordinates")
+            target = target.at("z", keep)
         z_fm = np.asarray(target.coords["z"], dtype=float)
+        if not np.isfinite(spacing) or spacing <= 0 or not np.isfinite(z_fm).all():
+            raise ValueError("RI/MOM requires finite coordinates and positive lattice spacing")
         z_over_a = z_fm / spacing
         table_z_over_a = np.asarray(table[:, 1], dtype=float)
         z_matches = np.isclose(z_over_a[:, None], table_z_over_a[None, :], rtol=0.0, atol=1e-8)
         if np.any(np.count_nonzero(z_matches, axis=1) != 1):
             raise ValueError("each RI/MOM target z/a must match exactly one row in the z-factor table")
         z_indices = np.argmax(z_matches, axis=1)
-        keep = np.arange(z_over_a.size)
-        axis = target.dims.index("z") + 1
-        bare = np.take(np.asarray(target.values), keep, axis=axis)
         factor = table[z_indices, 2] + 1j * table[z_indices, 3]
-        shape = [1] * bare.ndim
-        shape[axis] = len(keep)
-        factor = factor.reshape(shape)
+        # Replicate the fixed factor in the target's frame for labeled multiplication.
+        z_factor = EnsembleData(target.ensemble, target.resample, [factor] * target.n_sample, ["z"],
+                                {"z": list(target.coords["z"])}, attrs=target.attrs)
+        z_factor.array = z_factor.array.assign_coords(resample=target.array.coords["resample"])
         conjugate = bool(params.get("conjugate", True))
-        values = (np.conj(bare) if conjugate else bare) * factor
-        coords = {dim: list(target.coords[dim]) for dim in target.dims}
-        coords["z"] = [target.coords["z"][index] for index in keep]
+        bare = target.copy(deep=False)
+        if conjugate:
+            bare.array = bare.array.conj(keep_attrs=True)
+        result = bare.mul(z_factor)
+        if not np.isfinite(result.values).all():
+            raise ValueError("nonfinite RI/MOM renormalized samples")
         attrs = dict(target.attrs)
         attrs.update(
             {
@@ -320,24 +333,20 @@ def run(context: ToolContext) -> dict[str, object]:
                     else "RI/MOM external factor: X_R = X_bare * Z(z)"
                 ),
                 "renormalization_uncertainty": "Z uncertainties not propagated",
+                "ri_mom_projector": params.get("projector", "pslash"),
+                "mu_r_lattice": float(params["mu_r_lattice"]),
+                "pz_r_lattice": float(params["pz_r_lattice"]),
+                "ri_mom_conjugate_bare": int(conjugate),
                 "z_factor_file": str(source),
                 "z_factor_scale": float(table[0, 0]),
             }
         )
-        result = EnsembleData(
-            target.ensemble,
-            target.resample,
-            [np.asarray(sample) for sample in values],
-            target.dims,
-            coords,
-            attrs=attrs,
-            name="renormalized_matrix_element",
-        )
+        result.array.attrs.update(attrs)
         coverage_diagnostics = {
             "z_factor_file": str(source),
             "z_factor_scale": float(table[0, 0]),
             "z_range_lattice": [float(np.min(z_over_a)), float(np.max(z_over_a))],
-            "z_count": int(len(keep)),
+            "z_count": int(len(z_over_a)),
             "z_uncertainty_propagated": False,
             "conjugate": conjugate,
         }
@@ -410,6 +419,8 @@ def run(context: ToolContext) -> dict[str, object]:
         attrs=attrs,
         name="renormalized_matrix_element",
     )
+    if scheme == "ri_mom":
+        result.array = result.array.assign_coords(resample=target.array.coords["resample"])
     context.state["renormalized"] = {"data": result, "scheme": scheme, "strategy": strategy}
     result.to_netcdf(context.artifact_directory / "output.nc")
     z_values = np.asarray(result.coords["z"], dtype=float)

@@ -228,3 +228,31 @@ def test_opt_in_gpd_workflow_publishes_physical_z_and_shared_samples(tmp_path, m
     assert summary["diagnostics"]["phase_check_computed"] is True
     assert summary["diagnostics"]["case_consistency_computed"] is True
     assert (tmp_path / "output.nc").is_file()
+
+
+def test_q200_identifiability_and_singular_constant_diagnostic():
+    settings = dict(spatial_extent=32, nucleon_mass_lattice=0.5)
+    for source, expected in [((0, 0, 3), [True, False]), ((2, 0, 3), [True, True])]:
+        matrix = physics.coefficient_matrix(physics.kinematics_gev(source, 3, lattice_spacing_fm=0.093, **settings))
+        weights = np.stack(physics.he_coefficients(source, 3, **settings))
+        identifiable, _ = physics.identifiable_combinations(matrix, weights)
+        np.testing.assert_array_equal(identifiable, expected)
+    common = np.random.default_rng(23).normal(0, 0.01, (64, 1))
+    constant = np.broadcast_to(common, (64, 7))
+    assert physics.constant_quality(constant, "bootstrap") == (None, 0, False)
+    assert physics.constant_quality(constant + np.arange(7) * 0.1, "bootstrap") == (None, 0, True)
+
+
+def test_explicit_bootstrap_hash_records_the_draws():
+    from lamet_agent.data import EnsembleData
+    from lamet_agent.stages.correlator_analysis._input import resample_correlators
+
+    data = EnsembleData(None, "raw", [[1.0], [2.0], [3.0]], ["t"], {"t": [0]})
+    raw = {"configuration_ids": ["a", "b", "c"], "correlators": {"x": data}}
+    kwargs = dict(mode="bootstrap", group="g", bin_size=1, n_boot=2, seed=23, tracked=True)
+    indices = np.array([[0, 0, 1], [1, 2, 2]])
+    actual = resample_correlators(raw, bootstrap_indices=indices, **kwargs)["x"]
+    reverse = resample_correlators(raw, bootstrap_indices=indices[::-1], **kwargs)["x"]
+    np.testing.assert_allclose(np.asarray(actual.values).ravel(), [4 / 3, 8 / 3])
+    assert actual.attrs["bootstrap_indices_sha256"] != reverse.attrs["bootstrap_indices_sha256"]
+    assert actual.attrs["resample_id"] != reverse.attrs["resample_id"]

@@ -8,6 +8,7 @@ with ``packed_component=[0,1,2,3,4,5,6,7]`` and selectors ``gpd_case``,
 ``projector``, ``gamma``, and ``stout``. Standard two-point records have equal
 source and sink momenta. All selected records share one ``resample_group``;
 optional real ``configuration_ids`` identify and align raw configuration rows.
+``configuration_ids_from`` can point to an ordered JSON list in local metadata.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from typing import Any
 import numpy as np
 
 from lamet_agent.data import EnsembleData, EnsembleInfo
+from lamet_agent.stages.correlator_analysis._gpd_input import decomposition_settings
 
 
 def _c32p23_input_transform(values, record, ensemble):
@@ -80,6 +82,9 @@ def _read_correlator_values(handle, record, configuration_count, sample_dim):
         if sizes.get(sample_dim) != configuration_count:
             raise ValueError(f"configuration count does not match descriptor: {dataset_name}")
         for dim, size in sizes.items():
+            if (record["selectors"].get("gpd_case") is not None and dim != sample_dim
+                    and size != len(record["coords"][dim])):
+                raise ValueError(f"Q200 coordinate {dim} length does not match {dataset_name}")
             if dim != sample_dim and size > len(record["coords"][dim]):
                 raise ValueError(f"dataset is longer than declared coordinate {dim}: {dataset_name}")
         if values is None:
@@ -160,6 +165,34 @@ def _c32p23_partition_mean(handle, record, ensemble, count):
     return values
 
 
+def _resolve_configuration_ids(records: list[dict[str, Any]], descriptor_directory: Path) -> None:
+    metadata: dict[Path, Any] = {}
+    for record in records:
+        selectors = record.get("selectors")
+        if not isinstance(selectors, dict) or "configuration_ids_from" not in selectors:
+            continue
+        ref = selectors["configuration_ids_from"]
+        if ("configuration_ids" in selectors or not isinstance(ref, dict) or set(ref) != {"json", "keys"}
+                or not isinstance(ref["json"], str) or not isinstance(ref["keys"], list)
+                or not ref["keys"] or not all(isinstance(part, str) for part in ref["keys"])):
+            raise ValueError("configuration_ids_from requires a JSON path and a nonempty list of object keys")
+        path = (descriptor_directory / ref["json"]).resolve()
+        if path.suffix.lower() != ".json":
+            raise ValueError("configuration_ids_from must point to a .json file")
+        if path not in metadata:
+            metadata[path] = json.loads(path.read_text(encoding="utf-8"))
+        ids = metadata[path]
+        for key in ref["keys"]:
+            if not isinstance(ids, dict) or key not in ids:
+                raise ValueError("configuration_ids_from keys do not identify a metadata list")
+            ids = ids[key]
+        if (not isinstance(ids, list) or len(ids) != record["count"]
+                or any(not isinstance(item, (int, str)) or isinstance(item, bool) for item in ids)
+                or len(set(map(str, ids))) != len(ids)):
+            raise ValueError("configuration_ids_from must identify each raw configuration uniquely in order")
+        selectors["configuration_ids"] = list(map(str, ids))
+
+
 def load_descriptor(path: Path, *, selected_ids: set[str] | None = None) -> dict[str, Any]:
     """Load the selected ensemble from one project correlator descriptor."""
     if path.suffix.lower() != ".json" or not path.is_file():
@@ -185,6 +218,7 @@ def load_descriptor(path: Path, *, selected_ids: set[str] | None = None) -> dict
         raise ValueError("correlator count must be an integer of at least two")
     if any(value != counts[0] for value in counts[1:]):
         raise ValueError("selected correlators must share one configuration count")
+    _resolve_configuration_ids(selected, path.parent)
     descriptor = {
         "ensemble": ensembles[0],
         "configuration_count": counts[0],
@@ -416,6 +450,7 @@ def resample_correlators(
     n_boot: int | None,
     seed: int,
     tracked: bool = False,
+    bootstrap_indices: np.ndarray | None = None,
 ) -> dict[str, EnsembleData]:
     """Apply one explicit plan to every configuration-aligned correlator."""
     data = raw["correlators"]
@@ -443,6 +478,15 @@ def resample_correlators(
             plan_seed = int.from_bytes(digest[:8], "little")
     elif mode != "jackknife":
         raise ValueError("resampling must be bootstrap or jackknife")
+    explicit_digest = None
+    if bootstrap_indices is not None:
+        if (not tracked or mode != "bootstrap" or bin_size != 1
+                or bootstrap_indices.shape != (n_boot, n_configurations)
+                or bootstrap_indices.dtype.kind not in "iu"
+                or np.any((bootstrap_indices < 0) | (bootstrap_indices >= n_configurations))):
+            raise ValueError("explicit bootstrap indices require a tracked, unbinned plan of valid zero-based rows")
+        explicit_digest = hashlib.sha256(bootstrap_indices.astype("<i8").tobytes()).hexdigest()
+        plan_seed = None
     plan_header = json.dumps(
         {
             "group": group,
@@ -455,11 +499,17 @@ def resample_correlators(
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
+    if explicit_digest is not None:
+        plan_header += explicit_digest.encode()
     resample_id = hashlib.sha256(plan_header).hexdigest()
     result: dict[str, EnsembleData] = {}
     for correlator_id, item in data.items():
         prepared = item.bin(bin_size) if bin_size > 1 else item
-        if mode == "bootstrap":
+        if bootstrap_indices is not None:
+            values = [np.asarray(prepared.values)[row].mean(axis=0) for row in bootstrap_indices]
+            sampled = EnsembleData(prepared.ensemble, "bootstrap", values, prepared.dims, prepared.coords,
+                                   attrs=prepared.attrs, name=prepared.name)
+        elif mode == "bootstrap":
             sampled = prepared.bootstrap(int(n_boot), seed=plan_seed)
         else:
             sampled = prepared.jackknife()
@@ -479,6 +529,9 @@ def resample_correlators(
                     "configuration_ids": json.dumps(raw.get("configuration_ids", [])),
                 }
             )
+            if explicit_digest is not None:
+                attrs["bootstrap_indices_sha256"] = explicit_digest
+                attrs["replica_frame_id"] = resample_id
             if mode == "jackknife":
                 attrs["jackknife_groups"] = json.dumps({group: sampled.n_sample}, sort_keys=True, separators=(",", ":"))
                 attrs["central_estimator"] = "mean_native_jackknife"
@@ -561,7 +614,7 @@ def _finite_fit_configurations(data: EnsembleData, params: dict[str, Any]) -> np
     complex_arithmetic = params.get("tmd_phase_rotation") or bool(
         scopes & {"3pt_over_2pt", "3pt_over_3pt", "FH", "wf_over_2pt"}
     )
-    if not complex_arithmetic:
+    if not complex_arithmetic and decomposition_settings(params) is None:
         if params.get("component") == "re":
             values = values.real
         elif params.get("component") == "im":
@@ -581,7 +634,7 @@ def prepare_resampling_groups(document: dict[str, Any], root: Path) -> dict[str,
     exclusion_reasons: dict[str, dict[str, list[dict[str, str]]]] = {}
     for job in block.get("jobs", []):
         params = {**block.get("defaults", {}), **job}
-        gpd_decomposition = params.get("analysis_method", "lsqfit") == "gpd_decomposition"
+        gpd_decomposition = decomposition_settings(params) is not None
         sources = []
         for source in job.get("inputs", {}).get("correlators", []):
             path = Path(source["json"])
@@ -596,12 +649,16 @@ def prepare_resampling_groups(document: dict[str, Any], root: Path) -> dict[str,
             three = next(record for _, record in sources if record["correlator_type"] == "three_point")
         for path, record in sources:
             group = record.get("selectors", {}).get("resample_group")
-            identities = record.get("selectors", {}).get("configuration_ids")
             if group is None:
                 continue
             if not isinstance(group, str) or not group:
                 raise ValueError("resample_group must be a nonempty string")
             loaded = load_descriptor(path, selected_ids={record["id"]})
+            selectors = record["selectors"]
+            if "configuration_ids_from" in selectors:
+                loaded_record, = loaded["descriptor"]["correlators"]
+                selectors = loaded_record["selectors"]
+            identities = selectors.get("configuration_ids")
             data = loaded["correlators"][record["id"]]
             count = data.n_sample
             explicit = identities is not None
@@ -611,15 +668,18 @@ def prepare_resampling_groups(document: dict[str, Any], root: Path) -> dict[str,
             identities = list(map(str, identities))
             geometry = tuple(getattr(data.ensemble, name) for name in ("a_s", "a_t", "L_s", "L_t"))
             if group in groups:
-                if not gpd_decomposition and (
-                    groups[group]["all_configuration_ids"] != identities or groups[group]["geometry"] != geometry
-                ):
+                earlier = groups[group]
+                same_ids = earlier["all_configuration_ids"] == identities
+                if gpd_decomposition and explicit and earlier["explicit_ids"]:
+                    same_ids = set(earlier["all_configuration_ids"]) == set(identities)
+                if not same_ids or earlier["geometry"] != geometry or earlier["explicit_ids"] != explicit:
                     raise ValueError(f"resample_group '{group}' has inconsistent configuration ordering or lattice")
             else:
                 groups[group] = {
                     "all_configuration_ids": identities,
                     "canonical_configuration_ids": identities,
                     "geometry": geometry,
+                    "explicit_ids": explicit,
                 }
                 masks[group] = np.ones(count, dtype=bool)
                 exclusion_reasons[group] = {}
@@ -717,14 +777,13 @@ def ensure_raw_correlators(
         elif current_ensemble != ensemble or current_count != configuration_count:
             raise ValueError("selected correlators must share one ensemble and configuration count")
         for identifier, value in loaded["correlators"].items():
-            if context.params.get("analysis_method") == "gpd_decomposition":
+            if decomposition_settings(context.params) is not None:
                 selectors = next(record for record in descriptor["correlators"] if record["id"] == identifier)[
                     "selectors"
                 ]
                 attrs = dict(value.attrs)
-                attrs.update(
-                    {key: selectors[key] for key in ("gpd_case", "projector", "gamma", "stout") if key in selectors}
-                )
+                keys = ("gpd_case", "projector", "gamma", "stout", "gpd_flavor", "gpd_direction")
+                attrs.update({key: selectors[key] for key in keys if key in selectors})
                 value = EnsembleData(
                     value.ensemble,
                     value.resample,
@@ -759,7 +818,7 @@ def ensure_raw_correlators(
         if group not in groups:
             raise ValueError(f"resampling group '{group}' was not preflighted")
         plan = groups[group]
-        if context.params.get("analysis_method") == "gpd_decomposition":
+        if decomposition_settings(context.params) is not None:
             canonical_ids = plan["canonical_configuration_ids"]
             for identifier, value in selected.items():
                 identities = records[identifier].get("selectors", {}).get("configuration_ids")
@@ -813,6 +872,21 @@ def ensure_correlators(
         return existing
 
     raw = ensure_raw_correlators(context, selected_ids)
+    bootstrap_indices = None
+    archive_path = context.inputs.get("bootstrap_metadata")
+    if archive_path is not None:
+        if decomposition_settings(context.params) is None:
+            raise ValueError("bootstrap_metadata is supported by Q200 correlator analysis")
+        archive = json.loads(Path(archive_path).read_text(encoding="utf-8"))
+        archive_ids = list(map(str, archive["selections"]["Q200"]["configuration_ids"]))
+        draw_plan = archive["bootstrap_index"]
+        if (len(archive_ids) != 269 or len(set(archive_ids)) != 269
+                or archive_ids != list(map(str, draw_plan["configuration_ids"]))
+                or archive_ids != context.state.get("correlator_configuration_ids")):
+            raise ValueError("retained ordered configuration IDs must equal the 269 archived Q200 IDs")
+        bootstrap_indices = np.asarray(draw_plan["indices"])
+        if bootstrap_indices.shape != (100, 269):
+            raise ValueError("archive must supply the actual 100 x 269 Q200 bootstrap index matrix")
     resampled = resample_correlators(
         {
             "correlators": raw,
@@ -824,6 +898,7 @@ def ensure_correlators(
         n_boot=context.manifest["metadata"].get("samples"),
         seed=int(context.manifest["metadata"]["random_seed"]),
         tracked=bool(context.state.get("correlator_tracked_resampling", False)),
+        bootstrap_indices=bootstrap_indices,
     )
     context.state["correlators"] = resampled
     return resampled

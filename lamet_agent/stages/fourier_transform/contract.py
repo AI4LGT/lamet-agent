@@ -20,6 +20,7 @@ from lamet_agent.contract import (
     Value,
     stage_job_rules,
 )
+from lamet_agent.stages.fourier_transform.ask import bg_zmax as recommend_bg_zmax
 from lamet_agent.stages.fourier_transform.ask import zmax_fm as recommend_zmax_fm
 from lamet_agent.stages.fourier_transform.ask import zmin_fm as recommend_zmin_fm
 
@@ -83,7 +84,7 @@ PARAM_RULES = (
     Value("method", Literal["asymptotic_analysis", "backus_gilbert"], physics="Opt in to the direct Backus-Gilbert reconstruction without an asymptotic tail fit."),
     Provides("", "asymptotic_analysis", "method", physics="Run the existing fitted-tail Fourier pipeline."),
     Provides("", "backus_gilbert", "method", physics="Run direct Backus-Gilbert reconstruction without tail-fit parameters."),
-    Depends("backus_gilbert", "zmax", physics="Maximum nonnegative z/a entering the reconstruction; samples beyond it are excluded."),
+    Depends("backus_gilbert", "zmax", physics="Maximum nonnegative z/a entering the reconstruction; samples beyond it are excluded.", null_hook=recommend_bg_zmax),
     Value("backus_gilbert.zmax", int, physics="Positive maximum lattice separation entering Backus-Gilbert reconstruction.", validator=_positive),
     Recommends("backus_gilbert", "xc_bg", physics="Upper integration bound for the dimensionless x support of the BG resolution function.", default=3.0),
     Recommends("backus_gilbert", "rho", physics="Positive Tikhonov regulator in the BG moment matrix.", default=0.001),
@@ -98,7 +99,9 @@ PARAM_RULES = (
     Provides("", "tmdwf", "$.metadata.target_observable", physics="Explicit reuse of the native DA tail for each real even midpoint component at fixed transverse separation."),
     Depends("tmdwf", "tmdwf_profile", physics="Requires two separately prepared midpoint components; this is a tail ansatz choice, not DA matching."),
     Value("tmdwf.tmdwf_profile", Literal["pion_da_components"], physics="Fit each even midpoint component with the existing light-light DA tail. Supply real_projection to the imaginary job to publish the complex quasi-TMDWF."),
-    Depends("", "quasi_y_ls", physics="Dimensionless quasi momentum-fraction grid y for P_z/(2 pi hbar c) sum_z w_z exp(+i y P_z z/(hbar c)) h(z), with z and w_z in fm and full endpoint weights on a uniform grid; it becomes the downstream matching input grid, so its range and spacing set numerical coverage but add no lattice information."),
+    Depends("asymptotic_analysis", "quasi_y_ls", physics="Dimensionless quasi momentum-fraction grid y for P_z/(2 pi hbar c) sum_z w_z exp(+i y P_z z/(hbar c)) h(z), with z and w_z in fm and full endpoint weights on a uniform grid; it becomes the downstream matching input grid, so its range and spacing set numerical coverage but add no lattice information."),
+    Recommends("backus_gilbert", "quasi_y_ls", default={"start": -1.0, "stop": 1.0, "num": 200}, physics="Default even grid omits x=0 and supports RI/MOM; explicit grids remain supported."),
+    Depends("backus_gilbert", "quasi_y_ls", physics="BG output momentum-fraction grid."),
     Depends("asymptotic_analysis", "zmin_fm", physics="Candidate lower separations for the long-distance tail fit in fm; positive-z data with zmin <= z <= zmax constrain the tail, and one common range is selected from the sample-average data before resample fits.", null_hook=recommend_zmin_fm),
     Depends("asymptotic_analysis", "zmax_fm", physics="Candidate upper separations of measured data entering the tail fit in fm; varying zmax tests the balance between large-|z| asymptotic validity and deteriorating lattice signal, independently of the later extension endpoint.", null_hook=recommend_zmax_fm),
     Recommends("asymptotic_analysis", "tail_window_step_offset", physics="Shifts every zmin_fm by this many intervals on the measured physical z grid while keeping zmax_fm fixed. Zero uses the original window. Every effective lower boundary must be at least 0.5 fm; a GPD may request a stricter gpd_min_zmin_fm.", default=0),
@@ -179,11 +182,11 @@ def check_fourier_ranges(context: CheckContext) -> Issue | None:
         else:
             reach = max(abs(float(value)) for value in grid)
         xc = float(context.params.get("xc_bg", 3.0))
-        if xc <= reach:
+        if xc < reach:
             return Issue(
                 "xc_bg",
-                f"must exceed the largest |x| = {reach}",
-                "Backus-Gilbert reconstruction is supported only for |x| below xc_bg.",
+                f"must cover the largest |x| = {reach}",
+                "Backus-Gilbert reconstruction is supported for |x| within the closed interval [-xc_bg, xc_bg].",
             )
         coefficient_grid = np.arange(0.005, xc + 0.006, 0.01)
         if int(reach / 0.01) + 1 >= coefficient_grid.size + 1:

@@ -2037,6 +2037,34 @@ def channel_coefficients(kin: dict[str, float], proj: int, gamma: str) -> np.nda
     return K * C
 
 
+def identifiable_combinations(coefficients: np.ndarray, weights: np.ndarray) -> tuple[np.ndarray, int]:
+    """Test whether each observable annihilates the numerical null space of the least-squares model."""
+    _, singular, vh = np.linalg.svd(coefficients, full_matrices=True)
+    rank = int(np.count_nonzero(singular > singular[0] * max(coefficients.shape) * np.finfo(float).eps))
+    residual = np.linalg.norm(weights @ vh[rank:].T, axis=-1)
+    return residual <= 1e-10 * np.linalg.norm(weights, axis=-1), rank
+
+
+def constant_quality(samples: np.ndarray, mode: ResampleMode) -> tuple[float | None, int, bool]:
+    """Test a constant using contrasts, including deterministic covariance constraints.
+
+    The retained contrast covariance rank is the effective dof. A discarded
+    mode with a resolved mean contrast is incompatible with the constant.
+    """
+    from lamet_agent.data import sample_covariance
+
+    contrasts = samples[:, 1:] - samples[:, :1]
+    center = contrasts.mean(axis=0)
+    variance, axes = np.linalg.eigh(sample_covariance(contrasts, mode))
+    tolerance = 1e-12 * max(1.0, float(np.max(np.abs(samples))))
+    keep = variance > max(tolerance**2, variance[-1] * 1e-12)
+    dof = int(np.count_nonzero(keep))
+    rotated = axes.T @ center
+    incompatible = bool(np.linalg.norm(rotated[~keep]) > tolerance)
+    chi2 = float(np.sum(rotated[keep] ** 2 / variance[keep])) if dof and not incompatible else None
+    return chi2, dof, incompatible
+
+
 def coefficient_matrix(kin: dict[str, float]) -> np.ndarray:
     """``(16, 8)`` matrix in ``CHANNELS`` order (projector outer, gamma inner), as in pall.py."""
     return np.stack([channel_coefficients(kin, proj, gamma) for proj, gamma in CHANNELS])

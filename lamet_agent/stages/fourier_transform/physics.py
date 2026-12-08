@@ -19,6 +19,18 @@ from lamet_agent.parallel._pool import _ParallelPool
 from lamet_agent.ui import track
 
 
+def bg_lattice_coordinates(data: EnsembleData) -> np.ndarray:
+    """Verify the nonnegative lattice grid before using integer separations."""
+    z_input = np.asarray(data.coords["z"], dtype=float)
+    a_s = getattr(data.ensemble, "a_s", None)
+    if data.attrs.get("coord_unit") != "fm" or a_s is None or not np.isfinite(a_s) or a_s <= 0:
+        raise ValueError("BG requires z in fm and a finite positive ensemble spacing")
+    lattice_z_input = z_input / float(a_s)
+    if z_input.size < 2 or not np.allclose(lattice_z_input, np.arange(z_input.size), rtol=0, atol=1e-8):
+        raise ValueError("BG requires consecutive integer z/a coordinates starting at zero")
+    return np.rint(lattice_z_input).astype(int)
+
+
 def backus_gilbert_transform(
     data: EnsembleData,
     x_grid: list[float],
@@ -29,16 +41,22 @@ def backus_gilbert_transform(
     input_imag_sign: int = 1,
 ) -> tuple[EnsembleData, dict[str, float]]:
     """Backus-Gilbert reconstruction from measured z samples, with physical Ioffe times."""
+    lattice_z_input = bg_lattice_coordinates(data)
     z_input = np.asarray(data.coords["z"], dtype=float)
     x = np.asarray(x_grid, dtype=float)
-    a_s = getattr(data.ensemble, "a_s", None)
     momentum = data.attrs.get("momentum_gev")
-    lattice_z_input = z_input / float(a_s)
+    if momentum is None or not np.isfinite(momentum) or momentum <= 0:
+        raise ValueError("BG requires finite positive momentum_gev")
+    if (not np.isfinite(xc) or xc <= 0 or not np.isfinite(rho) or rho <= 0 or not np.isfinite(x).all()
+            or x.size == 0 or np.max(np.abs(x)) > xc or input_imag_sign not in (-1, 1)):
+        raise ValueError("invalid BG support, x grid, regulator, or imaginary-part sign")
     z_indices = np.arange(z_input.size)
     if zmax is not None:
         z_indices = np.flatnonzero((lattice_z_input >= 0) & (lattice_z_input <= zmax))
     z = z_input[z_indices]
     lattice_z = lattice_z_input[z_indices]
+    if z.size < 2:
+        raise ValueError("BG requires at least two selected separations")
     nu = float(momentum) * z / HBAR_C_GEV_FM
     dx = 0.01
     grid = np.arange(dx / 2, xc + dx * 0.6, dx)
@@ -76,6 +94,8 @@ def backus_gilbert_transform(
         wre = 0.5 * (a_cos[lo] + frac * (a_cos[hi] - a_cos[lo]))
         wim = sign * 0.5 * (a_sin[lo] + frac * (a_sin[hi] - a_sin[lo]))
         reconstructed[..., k] = np.sum(values.real * wre + input_imag_sign * values.imag * wim, axis=-1)
+    if not np.isfinite(reconstructed).all():
+        raise ValueError("nonfinite BG reconstruction")
     reconstructed = np.moveaxis(reconstructed, -1, z_axis + 1)
     attrs = dict(data.attrs)
     attrs.update(
@@ -185,7 +205,7 @@ def _zero_odd_origin_imag(values: np.ndarray, z: np.ndarray, symmetry: Mapping[s
     if not np.any(origin):
         return values
     output = np.array(values, copy=True)
-    output[origin] = np.real(output[origin]) + 0.0j
+    output[..., origin] = np.real(output[..., origin]) + 0.0j
     return output
 
 
@@ -852,10 +872,11 @@ def complete_signed_z(data: EnsembleData, symmetry: Mapping[str, str]) -> Ensemb
     positive_z = z[positive_indices]
     negative_z = -positive_z[positive_z > 0][::-1]
     output_z = np.concatenate([negative_z, positive_z])
+    axis = data.dims.index("z")
     values = []
     for sample in data.values:
-        positive = np.asarray(sample)[positive_indices]
-        positive_nonzero = positive[positive_z > 0][::-1]
+        positive = np.moveaxis(np.asarray(sample), axis, -1)[..., positive_indices]
+        positive_nonzero = positive[..., positive_z > 0][..., ::-1]
         negative_real = np.real(positive_nonzero)
         negative_imag = np.imag(positive_nonzero)
         if convention["real"] == "odd":
@@ -863,7 +884,8 @@ def complete_signed_z(data: EnsembleData, symmetry: Mapping[str, str]) -> Ensemb
         if convention["imag"] == "odd":
             negative_imag = -negative_imag
         negative = negative_real + 1j * negative_imag
-        values.append(_zero_odd_origin_imag(np.concatenate([negative, positive]), output_z, convention))
+        combined = np.concatenate([negative, positive], axis=-1)
+        values.append(np.moveaxis(_zero_odd_origin_imag(combined, output_z, convention), -1, axis))
     attrs = data.attrs
     attrs["signed_z_completion"] = json.dumps(convention, sort_keys=True)
     attrs["symmetry"] = json.dumps(convention, sort_keys=True)

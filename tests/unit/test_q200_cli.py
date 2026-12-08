@@ -1,0 +1,212 @@
+"""Public-layout smoke using generated HDF5 values, with no Q200 measurements."""
+
+import hashlib
+import json
+import runpy
+from copy import deepcopy
+from pathlib import Path
+from types import SimpleNamespace
+
+import h5py
+import numpy as np
+import pytest
+
+from lamet_agent import __main__ as cli
+from lamet_agent.data import EnsembleData
+from lamet_agent.llm import _AssistantResponse, _ToolCall
+
+
+def review_backend(output, document):
+    (output / "paper.txt").write_text("Synthetic LaMET evidence.", encoding="utf-8")
+    catalog = output / "catalog.json"
+    catalog.write_text(json.dumps({"papers": [{
+        "id": "q200_fixture", "title": "Q200 fixture", "authors": ["A. Author"], "year": "2026",
+        "abstract": "A local review fixture.", "source": "https://arxiv.org/abs/q200_fixture",
+        "text_path": "paper.txt", "review_topics": ["target_observable=gpd", "parton=quark"],
+    }]}))
+    document["stages"]["review"] = {"jobs": [{
+        "id": "q200_review", "catalog": str(catalog), "max_papers": 1, "report_language": "en",
+        "checks": ["identity", "resampling"], "inputs": {"results": ["q200_bare", "q200_match"]},
+    }]}
+    calls = []
+    bg_requests = []
+
+    def complete(*, messages, response_schema=None, **_kwargs):
+        if response_schema is not None:
+            assert response_schema["name"] == "backus_gilbert_cutoff"
+            bg_requests.append(json.loads(messages[-1].content))
+            return _AssistantResponse("", structured={"zmax": 9})
+        calls.append(messages)
+        if len(calls) == 1:
+            return _AssistantResponse("", _ToolCall("read", "read_papers", {"paper_ids": ["q200_fixture"]}))
+        fields = (
+            "title", "scope_and_provenance", "workflow_summary", "data_and_parameter_coverage",
+            "consistency_analysis", "physical_analysis", "systematics_and_limitations",
+            "literature_comparison", "conclusion",
+        )
+        arguments = {field: "Synthetic evidence." for field in fields}
+        return _AssistantResponse("", _ToolCall("write", "write_review", arguments))
+
+    return SimpleNamespace(identity="synthetic-review", complete=complete), calls, bg_requests
+
+
+@pytest.mark.parametrize("archived_plan,joint_fit", [(False, False), (True, False), (False, True)])
+def test_q200_cli(tmp_path, monkeypatch, archived_plan, joint_fit):
+    repo = Path(__file__).resolve().parents[2]
+    module = runpy.run_path(str(repo / "scripts" / "prepare_proton_gpd_gi.py"))
+    data_root = tmp_path / "data_proton_gpd_gi"
+    correlators = data_root / "correlators"
+    base = correlators / "ETMC_L32T64_m260"
+    case = base / "case1"
+    for path in (case / "2pt", case / "3pt", base / "2pt", correlators / "renormalization"):
+        path.mkdir(parents=True)
+    ids = [f"synthetic-{index}" for index in range(269)]
+    rng = np.random.default_rng(2026)
+    indices = rng.integers(0, 269, (100, 269))
+    n_t = 16
+    initial, final = [2, 0, 3], [0, 0, 3]
+    metadata = {
+        "selections": {"Q200": {"configuration_ids": ids, "cases": {"case1": {"Pi": initial, "Pf": final}}}},
+        "bootstrap_index": {"configuration_ids": ids, "indices": indices.tolist()},
+    }
+    (correlators / "metadata.json").write_text(json.dumps(metadata))
+    records = []
+    for name, dataset, filename, momentum in [
+        ("source", "source/case1/Pi=+2_+0_+3", base / "2pt" / "proton_2pt.h5", initial),
+        ("sink", "P3/cfg269_86764912", case / "2pt" / "sink_2pt.h5", final),
+    ]:
+        with h5py.File(filename, "w") as handle:
+            handle[dataset] = np.exp(-0.3 * np.arange(n_t)[:, None]) * rng.uniform(0.9, 1.1, (n_t, 269))
+        records.append({
+            "id": name, "path": str(filename), "dataset": dataset, "correlator_type": "two_point",
+            "source_momentum": momentum, "sink_momentum": momentum, "current": None,
+            "dataset_dims": ["t", "configuration"], "dims": ["configuration", "t"],
+            "coords": {"t": list(range(n_t))}, "source_sink_separation": None,
+        })
+    filename = case / "3pt" / "proton_3pt.h5"
+    with h5py.File(filename, "w") as handle:
+        for gamma in ("g0", "g1", "g2", "g3"):
+            for flavor in ("u", "d"):
+                for direction in ("plus", "minus"):
+                    dataset = f"3pt/stout{{stout}}/proj{{projection}}/{gamma}/Pi=+2_+0_+3/{flavor}/{direction}"
+                    for projection in (4, 5, 6, 13):
+                        raw = rng.normal(0, 0.01, (11, 21, 269)) + 0.02j * rng.normal(size=(11, 21, 269))
+                        handle[dataset.format(stout=5, projection=projection)] = raw
+                    records.append({
+                        "id": f"{gamma}_{flavor}_{direction}", "path": str(filename), "dataset": dataset,
+                        "correlator_type": "three_point", "source_momentum": initial, "sink_momentum": final,
+                        "dataset_dims": ["tau", "z", "configuration"], "source_sink_separation": 10,
+                        "dims": ["configuration", "stout", "projection", "tau", "z"],
+                        "coords": {"stout": [0, 5, 10], "projection": [4, 5, 6, 13], "tau": list(range(11)),
+                                   "z": [z if direction == "plus" else -z for z in range(21)]},
+                        "current": {"kernel_operator": "gt", "parton": "quark", "renormalization_scheme": "bare"},
+                    })
+    for record in records:
+        record.update(
+            format="hdf5", count=269, hadron={"name": "nucleon"},
+            ensemble={"series": "synthetic", "id": "q200-test", "a_s": 0.093, "a_t": 0.093,
+                      "L_s": 32, "L_t": 64, "m_pi": 0.26},
+            selectors={"gfix": "GI", "configuration_ids": ids},
+        )
+    (case / "descriptor_cfg269_86764912.json").write_text(json.dumps({"correlators": records}))
+    np.savetxt(
+        correlators / "renormalization" / module["Z_TABLE"],
+        np.column_stack([np.full(19, 3.8), np.arange(19), np.ones(19), np.zeros(19)]),
+    )
+    output = tmp_path / "run"
+    manifest = module["prepare"](data_root, output, [1], archived_plan=archived_plan, plateau=not joint_fit)
+    descriptor = output / "proton_gpd_gi_correlators.json"
+    document = json.loads(descriptor.read_text())
+    for record in document["correlators"]:
+        selectors = record["selectors"]
+        selectors.pop("configuration_ids")
+        selectors["configuration_ids_from"] = {
+            "json": str(correlators / "metadata.json"),
+            "keys": ["selections", "Q200", "configuration_ids"],
+        }
+    descriptor.write_text(json.dumps(document))
+    document = json.loads(manifest.read_text())
+    document["metadata"]["workers"] = 1
+    if joint_fit:
+        document["metadata"]["samples"] = 8
+    agent_review = not archived_plan and not joint_fit
+    if agent_review:
+        fourier_jobs = document["stages"]["fourier_transform"]["jobs"]
+        fourier_jobs[0].pop("quasi_y_ls")
+        fourier_jobs[0]["zmax"] = None
+        fourier_jobs.append({
+            "id": "q200_tail", "method": "asymptotic_analysis", "quasi_y_ls": {"start": -1, "stop": 1, "num": 200},
+            "phase_transfer_gpd": "barpsi_at_0", "zmin_fm": [6 * 0.093], "zmax_fm": [18 * 0.093],
+            "zmax_ext_fm": 30 * 0.093, "smooth": "linear", "inputs": {"input": "q200_ri"},
+            "scheme_scan": {"order": ["LA"], "sector": "full", "Lambda0_gev": 0,
+                            "posterior_prior_error_scale": [3.0], "model_average": False, "q_min": 0, "max_schemes": 1},
+        })
+        matching_jobs = document["stages"]["matching"]["jobs"]
+        tail_match = deepcopy(matching_jobs[0])
+        tail_match.update(id="q200_match_tail", inputs={"quasi": "q200_tail"})
+        matching_jobs.append(tail_match)
+        backend, review_calls, bg_requests = review_backend(output, document)
+    manifest.write_text(json.dumps(document))
+    assert cli.main(["validate", str(manifest)]) == 0
+    options = ["--provider", "synthetic"] if agent_review else ["--offline"]
+    if agent_review:
+        monkeypatch.setattr(cli, "create_backend", lambda *a, **kw: backend)
+    else:
+        def unexpected_backend(*_args, **_kwargs):
+            pytest.fail("offline mode started a provider")
+        monkeypatch.setattr(cli, "create_backend", unexpected_backend)
+    assert cli.main(["run", str(manifest), *options, "--progress", "none"]) == 0
+    review_path = output / "artifacts/05_review/q200_review/review.md"
+    assert review_path.is_file()
+    if agent_review:
+        assert len(bg_requests) == 1 and bg_requests[0]["z_over_a"] == list(range(19))
+        assert len(review_calls) == 2
+        evidence = json.loads(review_calls[0][-1].content.split("\n\n", 1)[1])["review_context"]
+        assert len(evidence["reports"]) == 4 and all(item["available"] for item in evidence["reports"])
+        bare_summary = next(row for row in evidence["results"] if row["job_id"] == "q200_bare")
+        diagnostics = bare_summary["diagnostics"]
+        assert diagnostics["plateau_comparisons"] > 0
+        assert "plateau_incompatible_null_modes" in diagnostics
+        assert "plateau_median_chi2_dof" in diagnostics
+        assert diagnostics["phase_check_computed"]
+        assert "case_consistency_comparisons" in diagnostics
+    else:
+        report = review_path.read_text(encoding="utf-8")
+        assert "Offline numerical Review" in report
+        assert "plateau_comparisons" in report
+        assert "[../../04_matching/report.md]" in report
+        consistency = json.loads((review_path.parent / "consistency.json").read_text())
+        assert consistency["findings"] == []
+
+    datasets = {p.parent.name: EnsembleData.from_netcdf(p) for p in (output / "artifacts").rglob("output.nc")}
+    assert {"q200_bare", "q200_ri", "q200_bg", "q200_match"} <= datasets.keys()
+    bare, renormalized, quasi, matched = (datasets[name] for name in ("q200_bare", "q200_ri", "q200_bg", "q200_match"))
+    assert bare.dims == renormalized.dims == ["gpd", "flavor", "z"]
+    assert quasi.dims == matched.dims == ["gpd", "flavor", "x"]
+    assert quasi.coords["x"] == matched.coords["x"]
+    assert len(quasi.coords["x"]) == (300 if archived_plan or joint_fit else 200)
+    assert bare.attrs["i_phase_correction"] == 1
+    assert bare.attrs["amplitude_phase"] == 0
+    assert quasi.attrs["ri_mom_conjugate_bare"] == 1
+    expected_draw_hash = hashlib.sha256(indices.astype("<i8").tobytes()).hexdigest() if archived_plan else None
+    assert quasi.attrs["renormalization_scheme"] == "ri_mom"
+    assert matched.attrs["renormalization_scheme"] == "msbar"
+    assert matched.attrs["target_scale_gev"] == 2
+    if joint_fit:
+        assert bare.attrs["gpd_matrix_element_method"] == "nonbreit_joint_fit"
+        summary = json.loads((output / "artifacts/01_correlator_analysis/q200_bare/summary.json").read_text())
+        assert summary["diagnostics"]["joint_fit_count"] == 32
+    elif not archived_plan:
+        tail, tail_matched = (datasets[job] for job in ("q200_tail", "q200_match_tail"))
+        for item in (tail, tail_matched):
+            assert item.dims == quasi.dims and item.coords == quasi.coords
+            assert item.attrs["resample_id"] == quasi.attrs["resample_id"]
+        assert tail.attrs["renormalization_scheme"] == "ri_mom"
+        assert tail_matched.attrs["renormalization_scheme"] == "msbar"
+        report = (output / "artifacts/03_fourier_transform/report.md").read_text()
+        assert "q200_bg" in report and "q200_tail" in report
+    for item in (bare, renormalized, quasi, matched):
+        assert item.attrs["configuration_ids"] == bare.attrs["configuration_ids"]
+        assert item.attrs.get("bootstrap_indices_sha256") == expected_draw_hash
+        assert item.attrs["resample_id"] == bare.attrs["resample_id"]
+        assert np.isfinite(item.values).all()

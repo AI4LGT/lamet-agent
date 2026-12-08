@@ -184,6 +184,8 @@ def _kernel_parameter_issues(kernel: Any, values: dict[str, Any]) -> list[Issue]
 PARAM_RULES = (
     Depends("", "order", physics="The perturbative order remains explicit in the manifest and is encoded in the runtime-derived kernel filename."),
     Value("order", Literal["nlo", "nnlo", "nll"], physics="NLO kernels and the NNLO GI gamma-t hybrid nonsinglet quark PDF kernel are available."),
+    Recommends("", "expected_input_scheme", default=None, physics="Optional expected upstream renormalization scheme."),
+    Value("expected_input_scheme", Literal["ratio", "hybrid", "msbar", "ri_mom"], physics="When specified, require this scheme on the upstream quasi artifact."),
     Recommends("", "resummation", physics="Matching uses the selected fixed order unless an explicit resummation is selected.", default=""),
     Value("resummation", Literal["", "rgr", "lrr", "rgr_lrr", "rgr_tr", "rgr_lrr_tr"], physics="Empty selects fixed order; rgr selects evolution, lrr leading-renormalon resummation. GI gamma-t hybrid nonsinglet PDF supports rgr_lrr at NLO/NNLO and rgr_tr/rgr_lrr_tr at NLO/NNLO with independent matching. TR rejects spectator scales below mu_min_gev."),
     Depends("", "mu", physics="The matching scale is the MS-bar scale of the published light-cone distribution in GeV, conventionally 2 GeV, and enters every coefficient function through the logarithm ln(4 y^2 Pz^2 / mu^2)."),
@@ -215,6 +217,9 @@ SYSTEMATICS_RULES = (
 
 
 def check_x_output(context: CheckContext) -> Issue | None:
+    if context.params.get("expected_input_scheme") == "ri_mom":
+        if context.params.get("order") != "nlo" or context.params.get("resummation"):
+            return Issue("order", "RI/MOM requires NLO and empty resummation", "The kernel is one loop.")
     window = context.params.get("lc_x_ls")
     if isinstance(window, dict) and window["start"] >= window["stop"]:
         return Issue("lc_x_ls", "must have start smaller than stop", "The matching interval must be ordered.")

@@ -70,7 +70,7 @@ def test_backus_gilbert_contract_rejects_x_outside_kernel_support():
         job_id="bg",
         params={
             "method": "backus_gilbert",
-            "quasi_y_ls": [-1.0, 0.0, 1.0],
+            "quasi_y_ls": [-1.01, 0.0, 1.0],
             "xc_bg": 1.0,
         },
         inputs={},
@@ -87,7 +87,7 @@ def test_backus_gilbert_contract_accepts_pr_q200_x_support_boundary():
         job_id="bg",
         params={
             "method": "backus_gilbert",
-            "quasi_y_ls": {"start": -1.5, "stop": 1.5, "num": 300},
+            "quasi_y_ls": {"start": -1.505, "stop": 1.495, "num": 301},
             "xc_bg": 1.505,
         },
         inputs={},
@@ -99,10 +99,11 @@ def test_backus_gilbert_contract_accepts_pr_q200_x_support_boundary():
 def test_backus_gilbert_x_boundary_uses_zero_padded_reference_row(monkeypatch):
     monkeypatch.setattr(np.linalg, "solve", lambda _matrix, rhs: np.ones_like(rhs))
     result, _ = backus_gilbert_transform(
-        bg_data([0.0, 0.1, 0.2, 0.3]), [-1.5, 1.5], xc=1.505, rho=0.001
+        bg_data([0.0, 0.1, 0.2, 0.3]), [-1.505, -1.5, 1.5, 1.505], xc=1.505, rho=0.001
     )
-    assert result.coords["x"] == [-1.5, 1.5]
+    assert result.coords["x"] == [-1.505, -1.5, 1.5, 1.505]
     assert np.all(np.isfinite(result.values))
+    np.testing.assert_allclose(result.values[:, [0, 3]], 0.5 * result.values[:, [1, 2]])
 
 
 def test_backus_gilbert_preserves_non_z_gpd_dimensions_and_coordinates():
@@ -137,3 +138,10 @@ def test_backus_gilbert_x_zero_keeps_reference_half_grid_index(monkeypatch):
     values = np.asarray(data.values)
     expected = np.sum(0.5 * values.real * a_cos - 0.5 * values.imag * a_sin, axis=-1)
     np.testing.assert_allclose(result.values[:, 0], expected)
+
+
+def test_bg_rejects_fractional_coordinates_before_reconstructing():
+    import pytest
+
+    with pytest.raises(ValueError, match="consecutive integer"):
+        backus_gilbert_transform(bg_data([0, 0.15, 0.25]), [-0.1, 0.1])

@@ -61,7 +61,8 @@ def test_ri_mom_external_denominator_multiplies_and_keeps_provenance(tmp_path: P
         tmp_path / "manifest.json",
         "renormalization",
         "ri_job",
-        {"strategy": "external_denominator", "scheme": "ri_mom", "type": "apply", "normalization": False},
+        {"strategy": "external_denominator", "scheme": "ri_mom", "type": "apply", "normalization": False,
+         "mu_r_lattice": 1.95145938007, "pz_r_lattice": 1.0471975512},
         {"target": bare, "z_factor": {"file": str(tmp_path / "z.dat")}},
         {},
         {"aligned_inputs": {"target": bare}},
@@ -76,6 +77,9 @@ def test_ri_mom_external_denominator_multiplies_and_keeps_provenance(tmp_path: P
     np.testing.assert_allclose(np.asarray(result.values), np.conj(bare_values) * factors, rtol=1e-12)
     assert result.attrs["z_factor_file"].endswith("z.dat")
     assert result.attrs["z_factor_scale"] == 3.8082
+    assert result.attrs["renormalization_scheme"] == "ri_mom"
+    assert result.attrs["ri_mom_projector"] == "pslash"
+    assert result.attrs["mu_r_lattice"] == 1.95145938007
     assert result.attrs["renormalization_uncertainty"] == "Z uncertainties not propagated"
     units = json.loads(result.attrs["units"])
     assert units["flavor"] == "dimensionless"
@@ -100,7 +104,8 @@ def test_ri_mom_external_denominator_rejects_unmatched_z(tmp_path: Path) -> None
         tmp_path / "manifest.json",
         "renormalization",
         "ri_job",
-        {"strategy": "external_denominator", "scheme": "ri_mom", "type": "apply", "normalization": False},
+        {"strategy": "external_denominator", "scheme": "ri_mom", "type": "apply", "normalization": False,
+         "mu_r_lattice": 1.95145938007, "pz_r_lattice": 1.0471975512},
         {"target": bare, "z_factor": {"file": str(table)}},
         {},
         {"aligned_inputs": {"target": bare}},

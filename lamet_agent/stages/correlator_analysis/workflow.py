@@ -10,8 +10,10 @@ import gvar as gv
 import numpy as np
 
 from lamet_agent.agent import LlmSession, ToolContext
-from lamet_agent.data import EnsembleData, sample_covariance, sample_sdev
+from lamet_agent.data import EnsembleData, sample_sdev
 from lamet_agent.parallel import FitNumericalError
+from scipy.stats import chi2 as chi2_distribution
+
 from lamet_agent.ui import warning
 from lamet_agent.stages.correlator_analysis._fit_matrix import run as fit_matrix
 from lamet_agent.stages.correlator_analysis._fit_qda import run as fit_qda
@@ -25,6 +27,12 @@ from lamet_agent.stages.correlator_analysis._scope import parse_fit_scope
 from lamet_agent.stages.correlator_analysis import physics
 from lamet_agent.stages.correlator_analysis.physics import fit_matrix_element_samples
 from lamet_agent.stages.correlator_analysis.ask import initial, revise
+from lamet_agent.stages.correlator_analysis._gpd_input import (
+    decomposition_settings,
+    fit_projected_gpd,
+    gpd_three_points,
+    gpd_two_points,
+)
 from lamet_agent.stages.correlator_analysis._input import ensure_correlators
 
 
@@ -107,6 +115,19 @@ def _apply_matrix_suggestion(context: ToolContext, *, qda: bool, suggestion: dic
     return list(context.params["tune_z_values"])
 
 
+def quality_diagnostics(prefix: str, results: list) -> dict[str, int | float | None]:
+    compatible = [(chi2, dof) for chi2, dof, _ in results if chi2 is not None]
+    reduced = [chi2 / dof for chi2, dof in compatible if dof > 0]
+    return {
+        f"{prefix}_comparisons": len(results),
+        f"{prefix}_incompatible_null_modes": sum(incompatible for _, _, incompatible in results),
+        f"{prefix}_zero_dof": sum(dof == 0 for _, dof, _ in results),
+        f"{prefix}_max_effective_dof": max((dof for _, dof, _ in results), default=0),
+        f"{prefix}_median_chi2_dof": float(np.median(reduced)) if reduced else None,
+        f"{prefix}_p_below_0p05": sum(bool(chi2_distribution.sf(chi2, dof) < 0.05) for chi2, dof in compatible),
+    }
+
+
 def run(context: ToolContext, session: LlmSession) -> None:
     """Scan authored candidates, then revise until quality passes or the job budget is spent."""
     if context.params["analysis_method"] == "lanczos":
@@ -114,63 +135,102 @@ def run(context: ToolContext, session: LlmSession) -> None:
         run_lanczos(context)
         return
 
-    if context.params["analysis_method"] == "gpd_decomposition":
+    gpd_settings = decomposition_settings(context.params)
+    if gpd_settings is not None:
+        joint_fit = context.params["analysis_method"] == "lsqfit"
         data = ensure_correlators(context)
         three = [item for item in data.values() if item.attrs.get("correlator_type") == "three_point"]
         two = [item for item in data.values() if item.attrs.get("correlator_type") == "two_point"]
-        reference = three[0]
+        if not three:
+            raise ValueError("Q200 requires three-point inputs")
+        if any(str(item.attrs.get("gfix", "gi")).lower() != "gi" for item in three):
+            raise ValueError("Q200 requires gauge-invariant correlators")
         cases = sorted({int(item.attrs["gpd_case"]) for item in three})
-        tau_cut, tsep = int(context.params["tau_cut"]), int(context.params["tsep"])
+        kinematic_keys = ("source_momentum", "sink_momentum")
+        anchor = next(item for item in three if int(item.attrs["gpd_case"]) == cases[0])
+        anchor_source, anchor_sink = (tuple(json.loads(anchor.attrs[key])) for key in kinematic_keys)
+        if anchor_source[2] != anchor_sink[2] or anchor_sink[2] <= 0:
+            raise ValueError("Q200 decomposition requires a positive-boost first case with xi=0")
+        if joint_fit:
+            window, = context.params["pt3_windows"]
+            tsep, = window["tsep_ls"]
+            tau_cut = window["tau_cut"]
+        else:
+            tau_cut, tsep = int(gpd_settings["tau_cut"]), int(gpd_settings["tsep"])
         lattice_spacing_fm = float(three[0].ensemble.a_s)
         spatial_extent = int(three[0].ensemble.L_s)
         tau = physics.plateau_window(tsep, tau_cut)
-        flavors = [str(value) for value in context.params.get("flavors", physics.FLAVORS)]
+        flavors = [str(value) for value in gpd_settings.get("flavors", physics.FLAVORS)]
         flavor_indices = [physics.FLAVORS.index(value) for value in flavors]
         source_momenta, sink_momenta, kinematics, matrix_elements, unphased_matrix_elements = {}, {}, {}, [], []
         reference_z_coords = None
+        resample_mode = str(context.manifest["metadata"]["resample_mode"])
+        he_definition = str(gpd_settings.get("he_definition", "lorentz_invariant"))
+        phase_applied = bool(gpd_settings.get("i_phase_correction", False))
+        h_coeff, e_coeff = physics.he_coefficients(
+            anchor_source, anchor_sink[2], spatial_extent=spatial_extent,
+            nucleon_mass_lattice=float(gpd_settings["nucleon_mass_lattice"]), definition=he_definition,
+        )
+        plateau_quality = []
+        fit_metrics = []
+        amplitude_ranks = []
+        kinematic_cases = []
         for case in cases:
             case_records = [item for item in three if int(item.attrs["gpd_case"]) == case]
-            by_channel = {}
-            for item in case_records:
-                key = (int(item.attrs["projector"]), str(item.attrs["gamma"]))
-                by_channel[key] = item
-            source = tuple(json.loads(by_channel[physics.CHANNELS[0]].attrs["source_momentum"]))
-            sink = tuple(json.loads(by_channel[physics.CHANNELS[0]].attrs["sink_momentum"]))
-            reference = by_channel[physics.CHANNELS[0]]
+            reference = case_records[0]
+            source, sink = (tuple(json.loads(reference.attrs[key])) for key in kinematic_keys)
+            if any(item.attrs[key] != reference.attrs[key] for item in case_records for key in kinematic_keys):
+                raise ValueError(f"case {case} has inconsistent source or sink momenta")
+            if (sink[:2] != (0, 0) or source[2] != sink[2] or abs(sink[2]) != anchor_sink[2]
+                    or sum(p * p for p in source[:2]) != sum(p * p for p in anchor_source[:2])):
+                raise ValueError(f"case {case} is outside the selected Q200 xi=0 asymmetric-frame kinematics")
+            z_coords = list(reference.coords["z"])
             if reference_z_coords is None:
-                reference_z_coords = list(reference.coords["z"])
+                reference_z_coords = z_coords
+            if (z_coords != reference_z_coords or not z_coords or z_coords[0] != 0
+                    or np.any(np.diff(z_coords) <= 0)):
+                raise ValueError("GPD cases must share one increasing z grid starting at zero")
             source_momenta[case], sink_momenta[case] = source, sink
-            source_matches = [
-                item
-                for item in two
-                if tuple(json.loads(item.attrs["sink_momentum"])) == source
-                and tuple(json.loads(item.attrs["source_momentum"])) == source
-            ]
-            sink_matches = [
-                item
-                for item in two
-                if tuple(json.loads(item.attrs["sink_momentum"])) == sink
-                and tuple(json.loads(item.attrs["source_momentum"])) == sink
-            ]
-            source_2pt, sink_2pt = source_matches[0], sink_matches[0]
-            raw = np.stack([np.asarray(by_channel[key].values) for key in physics.CHANNELS], axis=1)
-            complex_3pt = physics.flavor_combinations(raw)[:, :, flavor_indices]
-            factor = physics.ratio_factor(np.asarray(source_2pt.values), np.asarray(sink_2pt.values), tsep)
-            ratios = complex_3pt * factor[:, None, None, None, :, None]
-            plateau_values = physics.plateau_average(ratios, tau, str(context.manifest["metadata"]["resample_mode"]))
-            unphased_channel_last = np.moveaxis(plateau_values, 1, -1)
-            if context.params.get("i_phase_correction", False):
-                plateau_values = physics.apply_i_phase(plateau_values, channel_axis=1)
-            channel_last = np.moveaxis(plateau_values, 1, -1)
+            kinematic_cases.append({"case": case, "source": source, "sink": sink})
+            source_2pt, sink_2pt = gpd_two_points(two, case, source, sink)
+            complex_3pt = gpd_three_points(case_records, tsep, z_coords)[:, :, flavor_indices]
+            if any(list(item.coords["t"][:tsep + 1]) != list(range(tsep + 1)) for item in (source_2pt, sink_2pt)):
+                raise ValueError(f"case {case} requires two-point times 0..tsep")
+            factor = physics.ratio_factor(np.asarray(source_2pt.values).real, np.asarray(sink_2pt.values).real, tsep)
+            raw_ratios = complex_3pt * factor[:, None, None, None, :, None]
+            ratios = physics.apply_i_phase(raw_ratios, channel_axis=1) if phase_applied else raw_ratios
+            if joint_fit:
+                unphased, metrics = fit_projected_gpd(
+                    context, source_2pt, sink_2pt, reference, complex_3pt, z_coords, tsep, tau_cut,
+                )
+                fit_metrics.extend(metrics)
+                projected = physics.apply_i_phase(unphased, channel_axis=1) if phase_applied else unphased
+            else:
+                unphased = physics.plateau_average(raw_ratios, tau, resample_mode)
+                projected = physics.plateau_average(ratios, tau, resample_mode) if phase_applied else unphased
+            unphased_channel_last = np.moveaxis(unphased, 1, -1)
+            window = np.take(ratios, tau, axis=-2).swapaxes(-2, -1).reshape(len(ratios), -1, len(tau))
+            if not np.isfinite(window).all():
+                raise ValueError(f"case {case} has nonfinite ratios in the selected plateau")
+            for part in (window.real, window.imag):
+                for component in part.transpose(1, 0, 2):
+                    plateau_quality.append(physics.constant_quality(component, resample_mode))
+            channel_last = np.moveaxis(projected, 1, -1)
             kin = physics.kinematics_gev(
-                source,
-                sink[2],
-                lattice_spacing_fm=lattice_spacing_fm,
-                spatial_extent=spatial_extent,
-                nucleon_mass_lattice=float(context.params["nucleon_mass_lattice"]),
+                source, sink[2], lattice_spacing_fm=lattice_spacing_fm,
+                spatial_extent=spatial_extent, nucleon_mass_lattice=float(gpd_settings["nucleon_mass_lattice"]),
             )
             kinematics[case] = kin
             coefficients = physics.coefficient_matrix(kin)
+            # The negative-boost convention multiplies alternating amplitudes by -1.
+            weights = np.stack([h_coeff, e_coeff])
+            if sink[2] < 0:
+                weights *= np.where(np.arange(8) % 2 == 0, 1.0, -1.0)
+            identifiable, rank = physics.identifiable_combinations(coefficients, weights)
+            if not identifiable.all():
+                names = ", ".join(name for name, valid in zip(("H", "E"), identifiable) if not valid)
+                raise ValueError(f"case {case} Pi={source} Pf={sink} cannot identify {names} (rank {rank})")
+            amplitude_ranks.append(rank)
             matrix_elements.append(physics.decompose(channel_last, coefficients))
             unphased_matrix_elements.append(unphased_channel_last)
         amps = np.stack(matrix_elements, axis=1)
@@ -180,7 +240,7 @@ def run(context: ToolContext, session: LlmSession) -> None:
         phased_cases = []
         for case_index, case in enumerate(cases):
             current = amps[:, case_index]
-            if context.params.get("amplitude_phase", True):
+            if gpd_settings.get("amplitude_phase", True):
                 q3 = sink_momenta[case][2] - source_momenta[case][2]
                 current = physics.reference_amplitude_phase(
                     current, q3=q3, spatial_extent=spatial_extent, z_lattice=z_lattice
@@ -188,16 +248,8 @@ def run(context: ToolContext, session: LlmSession) -> None:
             phased_cases.append(physics.to_reference_convention(current, sink_momenta[case][2]))
         amplitudes = np.stack(phased_cases, axis=1)
         amps_average = amplitudes.mean(axis=1)
-        h_coeff, e_coeff = physics.he_coefficients(
-            source_momenta[1],
-            sink_momenta[1][2],
-            spatial_extent=spatial_extent,
-            nucleon_mass_lattice=float(context.params["nucleon_mass_lattice"]),
-            definition=str(context.params.get("he_definition", "lorentz_invariant")),
-        )
         he = np.stack([amps_average @ h_coeff, amps_average @ e_coeff], axis=1)
         he_by_case = np.stack([amplitudes @ h_coeff, amplitudes @ e_coeff], axis=1)
-        phase_applied = bool(context.params.get("i_phase_correction", False))
         phase_diagnostics = {}
         for apply_i_phase in (False, True):
             phase_amplitudes = []
@@ -213,7 +265,7 @@ def run(context: ToolContext, session: LlmSession) -> None:
             phase_diagnostics["with_i_phase" if apply_i_phase else "without_i_phase"] = {
                 "fraction_amplitude_imag_above_3_sigma": float(np.mean(pull > 3.0)),
             }
-        case_chi2_dof = []
+        case_quality = []
         for gpd_index in range(2):
             for flavor_index in range(len(flavors)):
                 for part in ("real", "imag"):
@@ -222,38 +274,46 @@ def run(context: ToolContext, session: LlmSession) -> None:
                     )
                     for z_index in range(values.shape[-1]):
                         replicas = values[:, :, z_index]
-                        covariance = sample_covariance(replicas, str(context.manifest["metadata"]["resample_mode"]))
-                        inverse = np.linalg.pinv(covariance, hermitian=True)
-                        ones = np.ones(len(cases))
-                        center = replicas.mean(axis=0)
-                        norm = ones @ inverse @ ones
-                        common = (ones @ inverse @ center) / norm if norm > 0 else center.mean()
-                        residual = center - common
-                        case_chi2_dof.append(float(residual @ inverse @ residual) / (len(cases) - 1))
+                        if len(cases) > 1:
+                            case_quality.append(physics.constant_quality(replicas, resample_mode))
         base = three[0]
         z_fm = z_lattice * lattice_spacing_fm
+        anchor_kin = kinematics[cases[0]]
+        transfer_gev2 = (anchor_kin["Ef"] - anchor_kin["Ei"]) ** 2 - sum(
+            anchor_kin[key] ** 2 for key in ("Qx", "Qy", "Qz")
+        )
         attrs = {
             **base.attrs,
             "quantity": "case- and direction-averaged H and E GPDs",
             "target_observable": "gpd",
             "observable": "gpd",
+            "polarization": "unpolarized",
+            "source_momentum": json.dumps(anchor_source),
+            "sink_momentum": json.dumps(anchor_sink),
+            "kernel_operator": "gt",
             "parton": str(context.manifest["metadata"].get("parton", "quark")),
             "source_component": "both",
             "output_component": "both",
             "lattice_spacing_fm": lattice_spacing_fm,
             "z_unit": "fm",
             "coord_unit": "fm",
-            "Pz_gev": float(kinematics[1]["P3"]),
-            "xi": float(physics.skewness(source_momenta[1], sink_momenta[1][2])),
-            "initial_momentum": json.dumps(list(source_momenta[1])),
-            "final_momentum": json.dumps(list(sink_momenta[1])),
-            "initial_momentum_gev": float(source_momenta[1][2] * base.ensemble.k_s),
-            "final_momentum_gev": float(sink_momenta[1][2] * base.ensemble.k_s),
-            "momentum_gev": float(kinematics[1]["P3"]),
+            "Pz_gev": float(kinematics[cases[0]]["P3"]),
+            "xi": float(physics.skewness(anchor_source, anchor_sink[2])),
+            "t_gev2": float(transfer_gev2),
+            "t_energy_source": "nucleon_dispersion",
+            "initial_momentum": json.dumps(list(anchor_source)),
+            "final_momentum": json.dumps(list(anchor_sink)),
+            "initial_momentum_gev": float(anchor_source[2] * base.ensemble.k_s),
+            "final_momentum_gev": float(anchor_sink[2] * base.ensemble.k_s),
+            "momentum_gev": float(kinematics[cases[0]]["P3"]),
             "phase_momentum_source": "ensemble_discrete_momentum",
             "phase_transfer_gpd": "barpsi_at_0",
-            "phase_convention": "phase.py amplitude phase and A_ave.py direction/case average",
-            "he_definition": str(context.params.get("he_definition", "lorentz_invariant")),
+            "phase_convention": "Q200 direction and case averaging",
+            "i_phase_correction": int(phase_applied),
+            "amplitude_phase": int(bool(gpd_settings.get("amplitude_phase", True))),
+            "gpd_case_momenta": json.dumps(kinematic_cases),
+            "he_definition": he_definition,
+            "gpd_matrix_element_method": "nonbreit_joint_fit" if joint_fit else "plateau",
             "configuration_ids": json.dumps(context.state.get("correlator_configuration_ids", [])),
             "resample_group": str(context.state.get("correlator_resample_group", "")),
             "sample_error_mode": str(context.manifest["metadata"]["sample_error_mode"]),
@@ -270,6 +330,7 @@ def run(context: ToolContext, session: LlmSession) -> None:
             attrs=attrs,
             name="gpd_h_e",
         )
+        output.array = output.array.assign_coords(resample=base.array.coords["resample"])
         output.to_netcdf(context.artifact_directory / "output.nc")
         error_mode = str(context.manifest["metadata"]["sample_error_mode"])
         center_real = np.asarray(output.real.average(error_mode), dtype=object)
@@ -310,6 +371,12 @@ def run(context: ToolContext, session: LlmSession) -> None:
             )
             plot_artifacts.extend((f"plots/{stem}.pdf", f"plots/{stem}.svg"))
         context.state["correlator_result"] = output
+        if fit_metrics:
+            summary_values.update({
+                "joint_fit_count": len(fit_metrics),
+                "joint_fit_min_Q": min(fit["min_Q"] for fit in fit_metrics),
+                "joint_fit_max_chi2_dof": max(fit["max_chi2_dof"] for fit in fit_metrics),
+            })
         context.finish(
             output,
             {
@@ -318,15 +385,16 @@ def run(context: ToolContext, session: LlmSession) -> None:
                 "result": "gpd_h_e",
                 "decisions": {
                     "method": "gpd_decomposition",
+                    "matrix_element_method": "nonbreit_joint_fit" if joint_fit else "plateau",
                     "tsep": tsep,
                     "tau_cut": tau_cut,
                     "plateau_tau": [int(tau[0]), int(tau[-1])],
                 },
                 "diagnostics": {
                     **summary_values,
-                    "amplitude_rank_min": int(min(
-                        np.linalg.matrix_rank(physics.coefficient_matrix(value)) for value in kinematics.values()
-                    )),
+                    "amplitude_rank_min": min(amplitude_ranks),
+                    **quality_diagnostics("plateau", plateau_quality),
+                    **quality_diagnostics("case_consistency", case_quality),
                     "plateau_tau_min": int(tau[0]),
                     "plateau_tau_max": int(tau[-1]),
                     "phase_correction_applied": phase_applied,
@@ -336,11 +404,9 @@ def run(context: ToolContext, session: LlmSession) -> None:
                     "phase_check_other_fraction_amplitude_imag_above_3_sigma": phase_diagnostics[
                         "without_i_phase" if phase_applied else "with_i_phase"
                     ]["fraction_amplitude_imag_above_3_sigma"],
-                    "case_consistency_max_chi2_dof": max(case_chi2_dof, default=0.0),
-                    "case_consistency_mean_chi2_dof": float(np.mean(case_chi2_dof)) if case_chi2_dof else 0.0,
                     "phase_check_computed": True,
-                    "case_consistency_computed": True,
-                    "phase_correction": bool(context.params.get("i_phase_correction", False)),
+                    "case_consistency_computed": bool(case_quality),
+                    "phase_correction": phase_applied,
                     "sample_error_mode": context.manifest["metadata"]["sample_error_mode"],
                 },
                 "artifacts": ["output.nc", *plot_artifacts],

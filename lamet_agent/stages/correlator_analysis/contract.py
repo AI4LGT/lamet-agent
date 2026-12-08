@@ -12,6 +12,7 @@ from lamet_agent.contract import (
     List,
     Provides,
     Recommends,
+    Source,
     Value,
     stage_job_rules,
 )
@@ -88,7 +89,7 @@ def _time_window(value: dict) -> bool:
 # fmt: off
 PARAM_RULES = (
     Recommends("", "analysis_method", physics="Selects the primary correlator-analysis output: existing nonlinear least-squares or Lanczos, or the direct nucleon GPD ratio-to-amplitude decomposition.", default="lsqfit"),
-    Value("analysis_method", Literal["lsqfit", "lanczos", "gpd_decomposition"], physics="'lsqfit' fits authored correlator models; 'lanczos' extracts through the Lanczos algorithm; 'gpd_decomposition' forms the nucleon GPD ratio, plateau, 16x8 amplitude decomposition, and H/E output from packed three_point descriptor records."),
+    Value("analysis_method", Literal["lsqfit", "lanczos", "gpd_decomposition"], physics="'lsqfit' fits authored correlator models; 'lanczos' extracts through the Lanczos algorithm; 'gpd_decomposition' forms the nucleon GPD ratio, plateau, 16x8 amplitude decomposition, and H/E output from packed or separated three_point descriptor records."),
     Recommends("gpd_decomposition", "tsep", default=10, physics="The source-sink separation shared by the packed raw GPD three-point descriptors."),
     Depends("gpd_decomposition", "tsep", physics="The packed raw three-point tau grid must end at tsep."),
     Value("gpd_decomposition.tsep", int, physics="Positive source-sink separation in lattice units.", validator=_positive),
@@ -106,6 +107,8 @@ PARAM_RULES = (
     Recommends("gpd_decomposition", "he_definition", default="lorentz_invariant", physics="H/E combination convention from HE.py."),
     Value("gpd_decomposition.he_definition", Literal["lorentz_invariant", "standard"], physics="H/E combination convention."),
     Recommends("lsqfit", "qda_window", physics="An explicit independent source window is optional.", default=None),
+    Recommends("lsqfit", "decompose_gpd", physics="Optionally decompose aligned nucleon GPD projected matrix elements after the one-state NonBreit joint fit.", default=None),
+    Value("lsqfit.decompose_gpd", dict, physics="Q200 H/E options: nucleon_mass_lattice and optional flavors, i_phase_correction, amplitude_phase and he_definition."),
     Recommends("lsqfit", "qda_windows_by_z", physics="Optional static coordinate-specific source windows override qda_window for native TMD axial fits.", default={}),
     Recommends("lsqfit", "t_energy_source", physics="Energy convention used only to record the invariant momentum transfer for GPD and NonBreit outputs.", default="fit"),
     Value("lsqfit.t_energy_source", Literal["fit", "pion_dispersion"], physics="Use ground-state energies at the smallest fitted |z|, or the pion dispersion relation with the ensemble pion mass and the full initial and final three-momenta."),
@@ -187,7 +190,9 @@ INPUT_RULES = (
     Depends("correlators.correlator", "json", physics="Each selected record needs the descriptor JSON that contains its data definition."),
     Depends("correlators.correlator", "id", physics="Each selected record needs the ID used to select one correlator definition from that descriptor."),
     Value("correlators.correlator.json", str, physics="The path to a project correlator descriptor JSON document; it must be a string ending in .json.", validator=_json_path),
-    Value("correlators.correlator.id", str, physics="The descriptor record identifier; GPD decomposition three_point selectors specify gpd_case (1..8), projector (13,4,5,6), gamma (g0..g3), and one common stout level; dims are tau,z,packed_component with packed_component coordinates 0..7. Standard two_point records have equal source/sink momenta, and every selected record uses one shared resample_group.", validator=_nonempty_string),
+    Value("correlators.correlator.id", str, physics="Descriptor record identifier. Q200 accepts packed channels or separate current/flavor/direction records with a projection axis. Selected records share one resample_group.", validator=_nonempty_string),
+    Recommends("", "bootstrap_metadata", default=None, physics="Optional source of precomputed Q200 draw indices."),
+    Source("bootstrap_metadata", physics="Optional archive metadata for exact Q200 bootstrap draws.", allow_job=False),
 )
 # fmt: on
 # ruff: enable[E501]
@@ -220,6 +225,33 @@ def check_method_family(context: CheckContext) -> Issue | None:
             "keys must match the correlator atoms in fit_scope",
             "Each atom such as 2pt or 3pt_over_2pt needs its own nstate list; joint stage strings are not keys.",
         )
+    gpd = context.params.get("decompose_gpd")
+    if gpd is not None:
+        if not isinstance(gpd, dict):
+            return Issue("decompose_gpd", "must be an object", "Specify the nucleon mass and optional H/E conventions.")
+        flavors = gpd.get("flavors", ["u-d", "u+d"])
+        mass = gpd.get("nucleon_mass_lattice")
+        allowed = {"nucleon_mass_lattice", "flavors", "i_phase_correction", "amplitude_phase", "he_definition"}
+        if (set(gpd) - allowed or type(mass) not in (int, float) or not _positive(mass)
+                or not isinstance(flavors, list) or not flavors or not all(f in ("u-d", "u+d") for f in flavors)
+                or len(set(flavors)) != len(flavors)
+                or gpd.get("he_definition", "lorentz_invariant") not in ("lorentz_invariant", "standard")
+                or any(type(gpd.get(key, False)) is not bool for key in ("i_phase_correction", "amplitude_phase"))):
+            return Issue(
+                "decompose_gpd", "contains invalid H/E options", "Provide a positive mass and valid phases and flavors."
+            )
+        params = context.params
+        pt3 = params.get("pt3_windows") or []
+        pt2 = params.get("pt2_windows") or []
+        if (params.get("fitting_form") != "NonBreit" or scope.stages != (("2pt", "3pt_over_2pt"),)
+                or nstate != {"2pt": [1], "3pt_over_2pt": [1]} or params.get("model_average")
+                or params.get("component") != "both" or len(params.get("prior_width", [1.0])) != 1
+                or len(pt2) != 1 or len(pt3) != 1 or params.get("pt2_windows_by_state")
+                or len(pt3[0]["tsep_ls"]) != 1):
+            return Issue(
+                "decompose_gpd", "requires one authored NonBreit joint 2pt+3pt_over_2pt fit with both components",
+                "Supply one state per atom and one two-point window, separation and insertion window.",
+            )
     return None
 
 

@@ -194,13 +194,15 @@ def _range_records(record: StageReportRecord) -> list[dict[str, object]]:
 
 
 def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_directory: Path) -> Path:
+    return write_report(artifact_directory, _report_lines(records, artifact_directory))
+
+
+def _report_lines(records: tuple[StageReportRecord, ...], artifact_directory: Path) -> list[str]:
     bg_records = tuple(record for record in records if record.params.get("method") == "backus_gilbert")
     if bg_records:
         ordinary_records = tuple(record for record in records if record.params.get("method") != "backus_gilbert")
         if ordinary_records:
-            lines = write_stage_report(records=ordinary_records, artifact_directory=artifact_directory).read_text(
-                encoding="utf-8"
-            ).splitlines()
+            lines = _report_lines(ordinary_records, artifact_directory)
             lines.extend(["", "## Backus-Gilbert Jobs", ""])
         else:
             lines = [
@@ -248,7 +250,7 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
         )
         for record in bg_records:
             lines.extend(artifact_rows(record, artifact_directory))
-        return write_report(artifact_directory, lines)
+        return lines
     if any(record.params.get("strategy") == "tmd" for record in records):
         lines = [
             "# TMD Fourier Transform Stage Report",
@@ -277,7 +279,7 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
         lines.extend(["", "## Artifacts", "", "| job | artifact |", "|---|---|"])
         for record in records:
             lines.extend(artifact_rows(record, artifact_directory))
-        return write_report(artifact_directory, lines)
+        return lines
     lines = [
         "# Fourier Transform Stage Report",
         "",
@@ -535,4 +537,4 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
                 *artifact_rows(record, artifact_directory),
             ]
         )
-    return write_report(artifact_directory, lines)
+    return lines

@@ -144,6 +144,14 @@ PARAM_RULES = (
     Provides("external_denominator", "ri_mom", "external_denominator.scheme", physics="RI/MOM multiplies the target by the external complex Z(z) table."),
     Recommends("external_denominator.ri_mom", "conjugate", physics="Conjugate the bare target before multiplying by the supplied complex Z(z).", default=True),
     Value("external_denominator.ri_mom.conjugate", bool, physics="RI/MOM application may conjugate the bare matrix element before multiplication by Z(z)."),
+    Recommends("external_denominator.ri_mom", "projector", default="pslash", physics="Projector used for the supplied RI-prime/MOM subtraction."),
+    Value("external_denominator.ri_mom.projector", Literal["pslash"], physics="Q200 uses the slash-p projector."),
+    Depends("external_denominator.ri_mom", "mu_r_lattice", physics="RI-prime/MOM Euclidean subtraction scale in lattice units."),
+    Value("external_denominator.ri_mom.mu_r_lattice", (float, int), validator=_positive, physics="Positive a times mu_R."),
+    Depends("external_denominator.ri_mom", "pz_r_lattice", physics="RI-prime/MOM longitudinal subtraction momentum in lattice units."),
+    Value("external_denominator.ri_mom.pz_r_lattice", (float, int), validator=_positive, physics="Positive a times p_R^z."),
+    Recommends("external_denominator.ri_mom", "zmax_lattice", default=None, physics="Optional explicit upper limit for the Z-table application."),
+    Value("external_denominator.ri_mom.zmax_lattice", int, validator=_positive, physics="Largest requested z/a covered by Z."),
     Provides("external_denominator", "hybrid", "external_denominator.scheme", physics="External hybrid renormalization separates perturbative short-distance treatment from predominantly nonperturbative long-distance mass subtraction."),
     Depends("external_denominator.hybrid", "zs_fm", physics="The switching distance marks the boundary between the short-range and long-range hybrid prescriptions."),
     Depends("external_denominator.hybrid", "m0_gev", physics="The long-distance hybrid correction includes an explicit renormalon-related linear mass contribution."),
@@ -311,6 +319,13 @@ def check_path(context: CheckContext) -> Issue | None:
         return None
     if strategy == "tmd_ratio" and params.get("normalization"):
         return Issue("normalization", "must be false for explicit TMD local-current normalization", physics)
+    if strategy == "external_denominator" and params.get("scheme") == "ri_mom":
+        mu_r, pz_r = params.get("mu_r_lattice"), params.get("pz_r_lattice")
+        if isinstance(mu_r, (int, float)) and isinstance(pz_r, (int, float)) and pz_r > 0:
+            ratio = mu_r / pz_r
+            squared = ratio * ratio
+            if not math.isfinite(squared) or squared - 1 < 1e-6:
+                return Issue("mu_r_lattice", "requires finite r with r - 1 >= 1e-6", physics)
     if strategy == "external_denominator" and params.get("scheme") == "ri_mom" and params.get("normalization"):
         return Issue("normalization", "must be false for RI/MOM factor application", physics)
     if "conjugate" in params and (strategy != "external_denominator" or params.get("scheme") != "ri_mom"):

@@ -665,3 +665,26 @@ for gauge-invariant gamma-t quark PDFs and GPDs, following arXiv:2312.10829.
 Fit a zero-momentum PDF reference at one lattice spacing, then apply the
 sample-bearing mass subtraction in the hybrid-ratio scheme. See
 [the prescription, inputs, and manifest example](docs/single-spacing-self-renormalization.md).
+
+### Proton GI GPD at Q200
+
+The [Q200 example](examples/proton_gpd_gi_manifest.json) uses the standard
+correlator analysis, external RI′/MOM, Backus–Gilbert, and matching stages.
+Unpack the eight-case `data_proton_gpd_gi/` package at the repository root.
+The [companion descriptor](examples/proton_gpd_gi_correlators.json) selects its
+HDF5 records and reads the ordered configuration IDs from the local metadata.
+
+```sh
+lamet-agent validate examples/proton_gpd_gi_manifest.json
+lamet-agent run examples/proton_gpd_gi_manifest.json --offline --progress stage
+```
+
+The run covers all eight cases and writes the standard stage reports and an
+offline numerical Review under `runs/proton_gpd_gi/artifacts`. To use the regular
+model-backed Review with a configured provider, replace `--offline` with
+`--provider claude` or another supported provider. Provider-backed Review uses
+the selected provider to interpret the run evidence.
+
+To prepare a case-1 manifest, run `python scripts/prepare_proton_gpd_gi.py
+--data data_proton_gpd_gi --output runs/q200-case1 --cases 1`. See the
+[Q200 conventions and archival checks](notes/gpd.md#q200-proton-gi-workflow).
