@@ -21,7 +21,11 @@ output rows. `momentum_gev` and `scale_gev` are converted to lattice units as
 `p a = p[GeV] a[fm] / (hbar c)[GeV fm]`; the RI scales `mu_R` and `pz_R` are
 already specified in lattice units.
 
-The implemented support is `xi=0`, the RI'/MOM `pslash` projector, `r>1`,
+The implemented support is `xi=0`, the RI'/MOM `pslash` projector, `r-1 >= 1e-6`,
 and fixed NLO. The x input grid must be uniform and must not contain `x=0`.
 The default RI parameters are `alpha_s=0.4044`, `mu_R=1.95145938007`, and
 `pz_R=pi/3` in lattice units.
+
+The lower numerical bound keeps the evaluated closed form away from the
+cancellation near the Euclidean subtraction boundary. See Eq. (35) in
+[arXiv:1807.06566](https://arxiv.org/abs/1807.06566) for the counterterm.

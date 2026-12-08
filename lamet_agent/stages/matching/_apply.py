@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import gvar
 import numpy as np
@@ -73,6 +74,8 @@ def run(context: ToolContext) -> dict[str, object]:
     if matrix.shape != (len(x_out), len(x_in)) or not np.all(np.isfinite(matrix)):
         raise ValueError("kernel returned an invalid matching matrix shape or value")
     result = apply_matrix(data, matrix, x_out)
+    if not np.isfinite(result.values).all():
+        raise ValueError("nonfinite matched samples")
     attrs = dict(result.attrs)
     for legacy_key in ("component", "matching_component", "resummation_part"):
         attrs.pop(legacy_key, None)
@@ -104,6 +107,7 @@ def run(context: ToolContext) -> dict[str, object]:
                 "renormalization_scheme": "msbar",
                 "ri_mom_projector": "pslash",
                 "ri_mom_xi": 0.0,
+                "target_scale_gev": float(context.params["mu"]),
                 "lattice_spacing_fm": float(kernel_arguments["lattice_spacing_fm"]),
             }
         )
@@ -116,6 +120,7 @@ def run(context: ToolContext) -> dict[str, object]:
         attrs=attrs,
         name=result.name,
     )
+    result.array = result.array.assign_coords(resample=data.array.coords["resample"])
     context.state["matching_result"] = {"data": result, "matrix": matrix, "x_in": x_in, "x_out": x_out}
     result.to_netcdf(context.artifact_directory / "output.nc")
     diagnostics = {
@@ -133,38 +138,78 @@ def run(context: ToolContext) -> dict[str, object]:
     (context.artifact_directory / "diagnostics" / "matching.json").write_text(
         json.dumps(diagnostics, indent=2), encoding="utf-8"
     )
+    write_result_plot(
+        data,
+        result,
+        context.artifact_directory / "plots",
+        sample_error_mode=str(context.manifest["metadata"]["sample_error_mode"]),
+        job_id=context.job_id,
+    )
+    summary = {
+        "stage_id": context.stage_id,
+        "job_id": context.job_id,
+        "result": "matched_distribution",
+        "decisions": {
+            "kernel_id": context.params["kernel_id"],
+            "scheme": scheme,
+            "order": context.params.get("order", "nlo"),
+            "resummation": context.params.get("resummation", ""),
+            "mu": context.params["mu"],
+        },
+        "diagnostics": diagnostics,
+        "artifacts": ["output.nc", "diagnostics/matching.json", "plots/result.pdf", "plots/result.svg"],
+    }
+    context.finish(result, summary)
+    return {
+        "summary": "published matched distribution",
+        "metrics": diagnostics,
+        "state_keys": [],
+        "artifacts": summary["artifacts"],
+    }
+
+
+def write_result_plot(
+    quasi: EnsembleData,
+    matched: EnsembleData,
+    plot_directory: Path,
+    *,
+    sample_error_mode: str,
+    job_id: str,
+) -> None:
+    """Plot the quasi input and matched result, with a compact legend for multichannel data."""
     plot_min = np.inf
     plot_max = -np.inf
     plotted_x: list[float] = []
-    sample_error_mode = str(context.manifest["metadata"]["sample_error_mode"])
     kinematic_label = kinematic_series_label(
-        data.attrs,
-        spacing_fm=getattr(data.ensemble, "a_s", None),
-        fallback=context.job_id,
+        quasi.attrs,
+        spacing_fm=getattr(quasi.ensemble, "a_s", None),
+        fallback=job_id,
     )
-    quasi_label = f"quasi, {kinematic_label}"
+    multichannel = len(quasi.dims) > 1
+    quasi_label = "Quasi" if multichannel else f"quasi, {kinematic_label}"
+    matched_label = "Light-cone" if multichannel else f"light-cone, {kinematic_label}"
     base_series = (
-        (data, x_in, quasi_label),
-        (result, x_out, f"light-cone, {kinematic_label}"),
+        (quasi, list(quasi.coords["x"]), quasi_label),
+        (matched, list(matched.coords["x"]), matched_label),
     )
-    if len(data.dims) == 1 and is_even_about_zero(data):
-        base_series = tuple((*_nonnegative_x(values, list(x_values)), label) for values, x_values, label in base_series)
+    if not multichannel and is_even_about_zero(quasi):
+        base_series = tuple((*_nonnegative_x(values, x_values), label) for values, x_values, label in base_series)
     series = []
     start_plot()
     hline(0.0, color="black")
-    for base_index, (values, x_values, label) in enumerate(base_series):
+    for values, x_values, label in base_series:
         selected = select_output_component(values)
         if selected.attrs["output_component"] == "both" and np.iscomplexobj(selected.values):
             series.extend(
                 (
-                    (selected.real, x_values, f"{label}, Re", series_color(2 * base_index)),
-                    (selected.imag, x_values, f"{label}, Im", series_color(2 * base_index + 1)),
+                    (selected.real, x_values, f"{label}, Re"),
+                    (selected.imag, x_values, f"{label}, Im"),
                 )
             )
         else:
-            series.append((selected, x_values, label, series_color(base_index)))
+            series.append((selected, x_values, label))
     plot_series_index = 0
-    for values, x_values, label, _ in series:
+    for values, x_values, label in series:
         average = values.average(sample_error_mode)
         plotted_x.extend(float(value) for value in np.asarray(x_values, dtype=float))
         x_axis = values.dims.index("x")
@@ -198,28 +243,7 @@ def run(context: ToolContext) -> dict[str, object]:
         xlim=(float(np.min(plotted_x)) - 0.01, float(np.max(plotted_x)) + 0.01),
         ylim=(plot_min - 0.2, plot_max + 1.0),
         legend=True,
+        legend_below=multichannel,
+        title=kinematic_label if multichannel else None,
     )
-    plot_pdf = context.artifact_directory / "plots" / "result.pdf"
-    plot_svg = context.artifact_directory / "plots" / "result.svg"
-    save_figure(plot_pdf, plot_svg)
-    summary = {
-        "stage_id": context.stage_id,
-        "job_id": context.job_id,
-        "result": "matched_distribution",
-        "decisions": {
-            "kernel_id": context.params["kernel_id"],
-            "scheme": scheme,
-            "order": context.params.get("order", "nlo"),
-            "resummation": context.params.get("resummation", ""),
-            "mu": context.params["mu"],
-        },
-        "diagnostics": diagnostics,
-        "artifacts": ["output.nc", "diagnostics/matching.json", "plots/result.pdf", "plots/result.svg"],
-    }
-    context.finish(result, summary)
-    return {
-        "summary": "published matched distribution",
-        "metrics": diagnostics,
-        "state_keys": [],
-        "artifacts": summary["artifacts"],
-    }
+    save_figure(plot_directory / "result.pdf", plot_directory / "result.svg")

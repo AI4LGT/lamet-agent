@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import math
 import json
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
 
 from lamet_agent.agent import LlmSession, ToolContext
+from lamet_agent.data import EnsembleData
 from lamet_agent.parallel import FitNumericalError
 from lamet_agent.ui import warning
 from lamet_agent.stages.fourier_transform._inspection import run as inspect
@@ -65,6 +67,66 @@ def _selected_quality(result: dict[str, Any]) -> float | None:
     return quality if math.isfinite(quality) else None
 
 
+def _run_gpd_tail_channels(context: ToolContext, source: EnsembleData) -> None:
+    channel_dims = [dim for dim in source.dims if dim != "z"]
+    channel_shape = tuple(len(source.coords[dim]) for dim in channel_dims)
+    outputs = []
+    summaries = []
+    candidate_rows = []
+    range_rows = []
+    artifacts = ["output.nc", "diagnostics/channels.json", "diagnostics/candidates.json", "diagnostics/ranges.json"]
+    for channel_index, indexes in enumerate(np.ndindex(channel_shape)):
+        series = source
+        coordinates = {dim: source.coords[dim][index] for dim, index in zip(channel_dims, indexes)}
+        for dim, coord in coordinates.items():
+            series = series.at(dim, coord)
+        relative = f"channels/channel_{channel_index:02d}"
+        directory = context.artifact_directory / relative
+        directory.mkdir(parents=True, exist_ok=False)
+        child = replace(context, artifact_directory=directory, state={**context.state, "fourier_input": series})
+        publish(child, attempt(child))
+        outputs.append(child.output)
+        summaries.append({"coordinates": coordinates, **child.summary})
+        artifacts.extend(f"{relative}/{path}" for path in child.summary["artifacts"])
+        label = ", ".join(f"{dim}={coord}" for dim, coord in coordinates.items())
+        child_diagnostics = directory / "diagnostics"
+        for row in json.loads((child_diagnostics / "candidates.json").read_text(encoding="utf-8")):
+            candidate_rows.append({**row, "label": f"{label}: {row['label']}"})
+        for row in json.loads((child_diagnostics / "ranges.json").read_text(encoding="utf-8")):
+            range_rows.append({**row, "model_id": f"{label}: {row['model_id']}"})
+
+    first = outputs[0]
+    x = first.coords["x"]
+    if any(item.coords["x"] != x for item in outputs):
+        raise ValueError("GPD tail channels must publish the same x grid")
+    values = np.stack([item.values for item in outputs], axis=1).reshape(source.n_sample, *channel_shape, len(x))
+    attrs = dict(first.attrs)
+    if any(item.attrs.get("selected_range") != attrs.get("selected_range") for item in outputs):
+        attrs.pop("selected_range", None)
+    output = EnsembleData(
+        first.ensemble, first.resample, list(values), [*channel_dims, "x"],
+        {**{dim: source.coords[dim] for dim in channel_dims}, "x": x}, attrs=attrs, name=first.name,
+    )
+    output.array = output.array.assign_coords(resample=source.array.coords["resample"])
+    output.to_netcdf(context.artifact_directory / "output.nc")
+    diagnostics = context.artifact_directory / "diagnostics"
+    diagnostics.mkdir(exist_ok=True)
+    for name, rows in (("channels", summaries), ("candidates", candidate_rows), ("ranges", range_rows)):
+        (diagnostics / f"{name}.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    selected = [row for row in candidate_rows if row["selected"]]
+    context.finish(output, {
+        "stage_id": context.stage_id, "job_id": context.job_id, "result": "quasi_distribution",
+        "decisions": {"method": "asymptotic_analysis", "momentum_gev": output.attrs["momentum_gev"]},
+        "diagnostics": {
+            "channel_count": len(outputs), "x_count": len(x), "sample_count": output.n_sample,
+            "selected_Q": min(item["diagnostics"]["selected_Q"] for item in summaries),
+            "selected_fit_model_labels": [row["label"] for row in selected],
+            "range_candidate_count": len(range_rows), "model_candidate_count": len(candidate_rows),
+        },
+        "artifacts": artifacts,
+    })
+
+
 def run(context: ToolContext, session: LlmSession) -> None:
     """Try the authored ranges, then at most the configured number of revisions."""
     if context.params.get("method", "asymptotic_analysis") == "backus_gilbert":
@@ -83,6 +145,11 @@ def run(context: ToolContext, session: LlmSession) -> None:
             if isinstance(grid, dict)
             else [float(v) for v in grid]
         )
+        if data.attrs.get("renormalization_scheme") == "ri_mom":
+            steps = np.diff(x)
+            if (len(x) < 2 or np.any(np.abs(x) < 1e-12)
+                    or not np.allclose(steps, steps[0], rtol=1e-6, atol=0.0)):
+                raise ValueError("RI/MOM BG requires a uniform quasi_y_ls grid without x=0")
         output, diagnostics = backus_gilbert_transform(
             data,
             x,
@@ -144,6 +211,11 @@ def run(context: ToolContext, session: LlmSession) -> None:
         run_tmd(context)
         return
     inspect(context)
+    source = context.state.get("fourier_input")
+    if (isinstance(source, EnsembleData) and source.dims != ["z"]
+            and str(context.manifest["metadata"].get("target_observable", "")).lower() == "gpd"):
+        _run_gpd_tail_channels(context, source)
+        return
     q_min = float(context.params["scheme_scan"]["q_min"])
     revision_limit = max(session.max_recommendation_calls - 1, 0)
     revision_count = 0

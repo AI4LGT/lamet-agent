@@ -377,6 +377,15 @@ class LlmBackend(Protocol):
     ) -> _AssistantResponse: ...
 
 
+class OfflineBackend:
+    """Reject requests that require a model in an offline workflow."""
+
+    identity = "local-offline"
+
+    def complete(self, **_kwargs: Any) -> _AssistantResponse:
+        raise RuntimeError("Offline mode requires all numerical parameters to be authored or defaulted")
+
+
 def _chat_message(message: Message) -> dict[str, Any]:
     if message.role in {"system", "user"}:
         return {"role": message.role, "content": message.content}

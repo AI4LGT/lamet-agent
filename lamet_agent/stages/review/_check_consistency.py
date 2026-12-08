@@ -124,6 +124,7 @@ def run(context: ToolContext) -> dict[str, object]:
                 continue
             left = dict(source.get("attrs", {}))
             right = dict(consumer.get("attrs", {}))
+            consumer_params = jobs[consumer_id].get("params", {})
             tmd = _tmd_job(jobs[consumer_id], consumer)
             auxiliary = tmd and (
                 (consumer_stage == "renormalization" and source_role != "target")
@@ -282,6 +283,34 @@ def run(context: ToolContext) -> dict[str, object]:
                     continue
                 if group == "schemes" and tmd and consumer_stage == "soft_analysis" and source_role == "form_factor":
                     # The physical FF has no quasi-WF renormalization scheme.
+                    continue
+                if (group == "schemes" and source_stage == "correlator_analysis"
+                        and consumer_stage == "renormalization" and source_role == "target"
+                        and consumer_params.get("scheme") == "ri_mom"):
+                    before, after = left.get("renormalization_scheme"), right.get("renormalization_scheme")
+                    if before not in (None, "bare") or after != "ri_mom":
+                        finding("error", group, "renormalization_scheme", "expected bare to RI/MOM", before, after)
+                    continue
+                if (group == "units" and consumer_stage == "fourier_transform"
+                        and left.get("renormalization_scheme") == "ri_mom"):
+                    before, after = left.get("coord_unit"), right.get("coord_unit")
+                    if (before, after) != ("fm", "dimensionless"):
+                        finding("error", group, "coord_unit", "expected fm to dimensionless", before, after)
+                    continue
+                if (group == "schemes" and consumer_stage == "matching" and source_role == "quasi"
+                        and (left.get("renormalization_scheme") == "ri_mom"
+                             or consumer_params.get("expected_input_scheme") == "ri_mom")):
+                    scheme = left.get("renormalization_scheme")
+                    expected = {
+                        "input_renormalization_scheme": "ri_mom",
+                        "output_renormalization_scheme": "msbar",
+                        "renormalization_scheme": "msbar",
+                    }
+                    provenance = {key: right.get(key) for key in expected}
+                    if scheme != "ri_mom" or provenance != expected:
+                        finding(
+                            "error", group, "renormalization_scheme", "expected RI/MOM to MS-bar", scheme, provenance
+                        )
                     continue
                 if group == "kinematics" and consumer_stage == "renormalization" and source_role != "target":
                     if left.get("ensemble") != right.get("ensemble") and "ensemble" in left and "ensemble" in right:

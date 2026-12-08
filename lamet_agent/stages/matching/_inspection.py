@@ -20,7 +20,17 @@ def _context_kernel_parameters(data: Any, kernel_id: str, parameters: Mapping[st
     xi = data.attrs.get("xi")
     has_xi = isinstance(xi, (int, float)) and not isinstance(xi, bool) and math.isfinite(float(xi))
     if kernel_id == "quark_gpd_gi_gt_ri_mom_nlo":
-        resolved.pop("skewness", None)
+        if resolved.pop("skewness", 0.0) != 0.0 or not has_xi or xi != 0:
+            raise ValueError("RI/MOM pslash matching requires xi=0")
+        if data.attrs.get("ri_mom_projector") != "pslash":
+            raise ValueError("RI/MOM matching requires ri_mom_projector=pslash on the quasi input")
+        for key in ("mu_r_lattice", "pz_r_lattice"):
+            value = data.attrs.get(key)
+            if not isinstance(value, (float, int)) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"RI/MOM quasi input needs a finite positive {key}")
+            if key in resolved and not math.isclose(resolved[key], value, rel_tol=1e-10):
+                raise ValueError(f"{key} conflicts with the RI/MOM subtraction point of the quasi input")
+            resolved[key] = float(value)
     elif kernel_id.startswith("quark_gpd_"):
         explicit = resolved.get("skewness")
         if has_xi:
@@ -84,6 +94,10 @@ def run(context: ToolContext) -> dict[str, object]:
         raise ValueError("quasi input requires a finite positive momentum_gev")
     if "x" not in data.dims or len(data.coords["x"]) < 1:
         raise ValueError("quasi input requires a nonempty x coordinate")
+    expected_scheme = context.params.get("expected_input_scheme")
+    actual_scheme = str(data.attrs.get("renormalization_scheme", "")).strip().lower()
+    if expected_scheme is not None and actual_scheme != expected_scheme:
+        raise ValueError(f"expected {expected_scheme} quasi input; got {actual_scheme or 'missing scheme'}")
     root = context.state.get("kernel_root")
     kernel_id = matching_kernel_id(
         data.attrs,

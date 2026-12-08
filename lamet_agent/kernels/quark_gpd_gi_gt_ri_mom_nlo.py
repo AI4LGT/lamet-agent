@@ -55,7 +55,7 @@ def kernel(
     """
     x = np.asarray(x_in, dtype=float)
     rows = np.asarray(x_out, dtype=float)
-    dx = np.diff(x)
+    dx = np.diff(x) if x.ndim == 1 else np.empty(0)
     if (
         x.ndim != 1
         or x.size < 2
@@ -83,10 +83,15 @@ def kernel(
         raise ValueError("RI/MOM scales and alpha_s must be finite and positive")
     if inversion not in {"inverse", "first_order"}:
         raise ValueError("inversion must be 'inverse' or 'first_order'")
-    r = mu_r_lattice**2 / pz_r_lattice**2
-    if r <= 1.0:
+    ratio = float(mu_r_lattice) / float(pz_r_lattice)
+    r = ratio * ratio
+    if not np.isfinite(r) or r <= 1.0:
         raise ValueError("RI'/MOM pslash kernel requires r=mu_R^2/pz_R^2 > 1")
 
+    # The closed form subtracts terms of order 1/(r-1). Near the boundary
+    # double precision loses relative accuracy; no limiting prescription is implemented.
+    if r - 1.0 < 1e-6:
+        raise ValueError("RI/MOM subtraction point is too close to r=1 for this double-precision expression")
     momentum_lattice = momentum_gev * lattice_spacing_fm / HBAR_C_GEV_FM
     scale_lattice = scale_gev * lattice_spacing_fm / HBAR_C_GEV_FM
     full = np.eye(x.size, dtype=float)
@@ -108,10 +113,14 @@ def kernel(
             column_sum += correction[i, j]
         correction[j, j] = -column_sum
     full += alpha_s * CF / (2.0 * np.pi) * correction
+    if not np.isfinite(full).all():
+        raise ValueError("nonfinite RI/MOM matching operator")
     if inversion == "inverse":
         full = np.linalg.inv(full)
     else:
         full = 2.0 * np.eye(x.size, dtype=float) - full
+    if not np.isfinite(full).all():
+        raise ValueError("nonfinite RI/MOM inverse operator")
     row_indices = []
     for value in rows:
         matches = np.flatnonzero(np.isclose(x, value, rtol=0.0, atol=1e-10))

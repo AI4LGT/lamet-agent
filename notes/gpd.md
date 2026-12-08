@@ -522,3 +522,52 @@ $$
 - issue #2: <https://github.com/AI4LGT/lamet-agent/issues/2>
 - issue #5: <https://github.com/AI4LGT/lamet-agent/issues/5>
 - issue #12: <https://github.com/AI4LGT/lamet-agent/issues/12>
+
+## Q200 proton GI workflow
+
+The Q200 example uses `analysis_method: lsqfit` with a one-state NonBreit
+joint fit of the two-point correlators and projected three-point ratios in
+`correlator_analysis`. Its `decompose_gpd` option retains all projected
+channels until forming the isovector H/E combinations, checks that they are
+identifiable in each of the eight selected cases, and averages the equivalent
+cases for each bootstrap replica. The phase settings are explicit in the
+manifest and the coordinate-space output. This route supports the zero-skewness
+asymmetric frame with a longitudinal sink. The generic hybrid GPD path above
+has its own conventions.
+
+External RI′/MOM renormalization multiplies the optionally conjugated bare H/E
+by the supplied complex Z. The example uses measured bare z/a through 20,
+Z coverage through 18, and BG input through 9. The published matched artifact
+records the incoming slash-p prescription, subtraction parameters in lattice
+units, and the outgoing MS-bar scale in GeV. The BG default grid is even and
+uniform. The example requests 300 nodes from -1.5 to 1.5. Output-window
+selection leaves the full quasi-grid matching operator intact.
+
+The standard manifest authors `zmax=9`, `xc_bg=1.505` and `rho=0.001`.
+In a model-backed run, an unset `zmax` enables the Backus–Gilbert prompt,
+which recommends one measured positive separation from aggregate
+signal-to-error evidence. `xc_bg` and `rho` can be authored independently.
+The final Review collects the four standard stage reports and the bounded
+decomposition diagnostics. `lamet-agent run ... --offline` writes the
+numerical Review using the same evidence and consistency checks.
+
+The original plateau estimator is available through the preparation script's
+`--plateau` option for archive comparisons.
+
+The archived draw plan is the actual 100 × 269 integer matrix under
+`bootstrap_index.indices` in `correlators/metadata.json`, applied to the
+ordered `selections.Q200.configuration_ids`. The preparation script selects
+each case's declared source and sink momenta from `selections.Q200.cases`,
+keeps stout level 5, and labels both line directions by increasing |z|/a.
+Pass `--use-archived-draws` to use the archived plan. The runner checks that
+the retained IDs agree with the archived plan in order. The digest hashes the zero-based
+draws as little-endian int64 in row order and travels with the artifacts.
+A new seeded bootstrap and an archived bootstrap represent distinct plans.
+
+For archival comparisons check the bare reference
+`bare_matrix_elements/ETMC_L32T64_m260_Q200_bare_matrix_elements.h5` and the
+five-column summaries under `x_dependence/`. Confirm selected cases, operator
+and amplitude phases, conjugation, and summary column semantics first.
+The archived x summaries use 301 nodes from -1.505 to 1.495. At the support
+endpoint the BG interpolation retains the zero-padded row from the reference
+coefficient grid.

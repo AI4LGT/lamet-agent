@@ -84,17 +84,21 @@ The selected time window is applied to every production sample.
 
 
 _GPD_DECOMPOSITION_METHOD = r"""
-The nucleon GPD path forms the non-Breit two-point ratio from packed raw
-three-point channels, applies the symmetric insertion-time plateau average,
-and solves the 16-channel by 8-amplitude system independently for each
-resample, case, flavor, direction, and physical $z$. It then applies the
-configured operator and amplitude phases, averages the two Wilson-line
-directions and the eight equivalent momentum cases, and forms $H$ and $E$
-with the selected convention. The output retains paired resamples; rank
-deficiency prevents publication of an unidentifiable decomposition. The job
-summary includes the z=0 real/imaginary means and uncertainties, the applied
-phase check against local-limit imaginary amplitudes, and covariance-based
-per-case consistency chi-square summaries.
+The nucleon GPD path forms a non-Breit two-point ratio from the projected
+three-point channels. The operator phase is applied to the samples used in
+both the symmetric plateau estimator and its quality diagnostics. The
+16-channel system is solved per replica, case, flavor, direction and z.
+The selected H and E combinations must lie in each case's identifiable row
+space. The two directions and selected equivalent momentum cases are
+combined with the authored phases and positive-boost convention.
+
+Plateau and case-consistency diagnostics test contrasts against a constant.
+Their effective degrees of freedom equal the retained contrast covariance
+rank. Eigenvalues at or below the larger of the squared numerical scale
+tolerance and 1e-12 of the largest eigenvalue are discarded. Resolved mean
+contrasts in those directions count as incompatible. The p-value count
+covers compatible comparisons with positive effective degrees of freedom.
+The z=0 centers and errors use the selected sample error mode.
 """.strip()
 
 _TMDWF_METHOD = r"""
@@ -279,7 +283,7 @@ def _method_lines(records: tuple[StageReportRecord, ...]) -> list[str]:
         lines.append("")
     if any(record.params.get("analysis_method") == "lanczos" for record in records):
         lines.extend([_LANCZOS_METHOD, ""])
-    if any(record.params.get("analysis_method") == "gpd_decomposition" for record in records):
+    if any(record.summary.get("result") == "gpd_h_e" for record in records):
         lines.extend([_GPD_DECOMPOSITION_METHOD, ""])
     return lines
 
