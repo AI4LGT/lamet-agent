@@ -9,10 +9,11 @@ from scipy.integrate import quad
 
 from lamet_agent.agent import ToolContext
 from lamet_agent.contract import evaluate_rules
-from lamet_agent.data import EnsembleData
+from lamet_agent.data import EnsembleData, EnsembleInfo
 from lamet_agent.kernels.tmd.cg_nlo import (
     coefficient_correction, form_factor_kernel, hard_factor, sudakov_correction,
 )
+from lamet_agent.manifest import load_manifest
 from lamet_agent.stages.matching.tmd import match
 from lamet_agent.stages.soft_analysis.physics import (
     correlated_average, endpoint_fit, extract_cs, extract_intrinsic, quadrature,
@@ -355,6 +356,43 @@ def test_soft_and_matching_contracts_expose_the_dag():
            "inputs": {"quasi": "q", "cs_kernel": "cs", "intrinsic_soft": "si"}}
     assert evaluate_rules({"jobs": [job]}, matching_rules) == []
     assert job["flavor_factor"] == 2
+
+
+def test_bundled_tmd_manifest_resolves_measured_fourier_and_both_soft_estimators():
+    manifest = load_manifest(Path(__file__).parents[2] / "examples" / "pion_tmd_cg_manifest.json")
+    assert manifest.validate() == []
+    jobs = manifest.jobs_by_stage
+    assert {job.params["strategy"] for job in jobs["fourier_transform"]} == {"tmd"}
+    assert [job.params["type"] for job in jobs["soft_analysis"]] == ["cs_kernel", "intrinsic_soft"]
+    assert {job.params["observable"] for job in jobs["matching"]} == {"tmdwf", "tmdpdf"}
+
+
+def test_implicit_finite_momentum_pair_contract_dispatch_and_report(tmp_path):
+    from lamet_agent.stages._reporting import StageReportRecord
+    from lamet_agent.stages.soft_analysis.contract import JOB_RULES
+    from lamet_agent.stages.soft_analysis.reporting import write_stage_report
+    from lamet_agent.stages.soft_analysis.workflow import run
+
+    job = {"id": "pair", "inputs": {"quasi1": "first", "quasi2": "second"},
+           "sign": 1, "alpha_s": 0.0, "mu": 2.0, "x_window": {"start": 0.3, "stop": 0.7}}
+    assert evaluate_rules({"jobs": [job]}, JOB_RULES, complete=True) == []
+    assert job["type"] == "finite_momentum_pair"
+    x = [0.4, 0.5, 0.6]
+    ensemble = EnsembleInfo("test", "pair", 0.1, 0.1, 32, 64, 0.14)
+    inputs = {}
+    for name, momentum in (("quasi1", 3.0), ("quasi2", 2.0)):
+        attrs = {"target_observable": "tmdwf", "parton": "quark", "gfix": "GI", "output_component": "both",
+                 "normalized_at_origin": 0, "renormalization_scheme": "msbar", "phase_convention": "midpoint",
+                 "fourier_convention": "paired", "resample_id": "common", "momentum_gev": momentum, "b_perp_fm": 0.3}
+        values = np.outer([1.1, 1.2, 1.3], x) * momentum ** 0.5 * (1 + 0.1j)
+        inputs[name] = EnsembleData(ensemble, "bootstrap", list(values), ["x"], {"x": x}, attrs)
+    params = {name: value for name, value in job.items() if name not in ("id", "inputs")}
+    ctx = _context(tmp_path / "pair", "soft_analysis", params, inputs)
+    ctx.manifest["metadata"].update(run_id="CS_kernel", resample_mode="bootstrap", samples=3)
+    run(ctx)
+    np.testing.assert_allclose(ctx.output.values, 0.5, atol=1e-12)
+    record = StageReportRecord(ctx.job_id, params, inputs, ctx.output, ctx.summary, ctx.artifact_directory)
+    assert "Pair comparison" in write_stage_report(records=(record,), artifact_directory=tmp_path).read_text()
 
 
 def _context(path, stage, params, inputs):

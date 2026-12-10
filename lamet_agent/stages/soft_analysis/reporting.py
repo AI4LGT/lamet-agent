@@ -1,6 +1,8 @@
 """Soft Analysis report and overlays of all authored momentum-pair jobs."""
 
 import re
+
+from lamet_agent.stages.soft_analysis._tmd_reporting import tmd_report_lines
 from pathlib import Path
 
 from lamet_agent.stages._reporting import (
@@ -67,7 +69,7 @@ def _pair_plots(records, artifact_directory):
     return lines
 
 
-def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_directory: Path) -> Path:
+def _pair_report_lines(*, records: tuple[StageReportRecord, ...], artifact_directory: Path) -> list[str]:
     lines = [
         "# Soft Analysis",
         "",
@@ -138,4 +140,18 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
                 *artifact_rows(record, artifact_directory),
             ]
         )
+    return lines
+
+
+def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_directory: Path) -> Path:
+    pairs = []
+    tmd_records = []
+    for record in records:
+        if "replica_distribution" in record.summary["diagnostics"]:
+            tmd_records.append(record)
+        else:
+            pairs.append(record)
+    lines = _pair_report_lines(records=pairs, artifact_directory=artifact_directory) if pairs else []
+    if tmd_records:
+        lines.extend(tmd_report_lines(records=tmd_records, artifact_directory=artifact_directory))
     return write_report(artifact_directory, lines)

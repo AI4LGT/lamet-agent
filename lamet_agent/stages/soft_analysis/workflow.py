@@ -9,11 +9,16 @@ import numpy as np
 
 from lamet_agent.agent import LlmSession, ToolContext
 from lamet_agent.plotting import configure_plot, errorband, hline, save_figure, start_plot
-from lamet_agent.stages.soft_analysis.physics import compute_pair, load_quasi
+from lamet_agent.stages.soft_analysis._pair import compute_pair, load_quasi
+from lamet_agent.stages.soft_analysis._tmd_workflow import replica_distribution as replica_distribution
+from lamet_agent.stages.soft_analysis._tmd_workflow import run as run_tmd
 
 
-def run(context: ToolContext, _session: LlmSession) -> None:
-    """Inspect paired inputs, compute CSK sample-wise, and publish standard artifacts."""
+def run(context: ToolContext, _session: LlmSession | None = None) -> None:
+    """Run the selected soft estimator and publish its artifacts."""
+    if context.params.get("type") in {"cs_kernel", "intrinsic_soft"}:
+        run_tmd(context, _session)
+        return
     first = load_quasi(context.inputs["quasi1"])
     second = load_quasi(context.inputs["quasi2"])
     if context.manifest["metadata"]["resample_mode"] != "bootstrap":
