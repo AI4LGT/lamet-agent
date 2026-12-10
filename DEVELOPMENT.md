@@ -364,11 +364,13 @@ Matching is owned by `stages/matching/` and uses `matching` consistently in
 manifests, systematics, provenance, and literature stage tags. The former
 `perturbative_matching` package and stage identifier have no compatibility alias.
 
-`soft_analysis` is an executable numerical stage with CS-kernel and intrinsic-soft
-job types. It consumes earlier Fourier/FF jobs, and intrinsic-soft jobs also
-consume an earlier CS job in the same stage. Matching can reuse all three
-branches without changes to ordered DAG scheduling. Empty soft job lists remain
-valid for compatibility.
+`soft_analysis` selects the estimator through the job's `type`. The default
+`finite_momentum_pair` uses two paired bootstrap quasi-TMDWF inputs,
+`quasi1` and `quasi2`, for the gauge-invariant uNLO ratio. In the Coulomb-gauge
+TMD workflow, `cs_kernel` consumes a list of Fourier outputs. Its
+`intrinsic_soft` successor also reads form factors and the upstream CS kernel.
+Matching consumes the resulting soft functions in DAG order. An empty soft job
+list is valid.
 
 TMD conventions are owned by the relevant numerical stages. The generic target
 `tmd` enables per-job `tmdwf`/`tmdpdf` routing. The shared dispatcher
