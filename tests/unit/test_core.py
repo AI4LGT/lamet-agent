@@ -609,7 +609,8 @@ def test_claude_provider_uses_the_python_sdk_without_native_tools(monkeypatch: p
                 is_error=False,
                 errors=None,
                 structured_output={
-                    "text": "fit one candidate", "tool_calls": [{"name": "fit", "arguments": {"window": 3}}],
+                    "text": "fit two candidates",
+                    "tool_calls": [{"name": "fit", "arguments": {"window": window}} for window in (3, 5)],
                 },
             ),
             SimpleNamespace(
@@ -653,14 +654,15 @@ def test_claude_provider_uses_the_python_sdk_without_native_tools(monkeypatch: p
             Message("system", "system prompt"),
             Message("user", "request"),
             Message("assistant", first.text, tool_calls=first.calls),
-            Message("tool", '{"ok":true}', tool_call_id=first.calls[0].id),
+            Message("tool", '{"window":3}', tool_call_id=first.calls[0].id),
+            Message("tool", '{"window":5}', tool_call_id=first.calls[1].id),
         ],
         tools=[tool],
         prompt_digest="digest",
     )
 
     assert backend.identity == "claude:sonnet"
-    assert first.text == "fit one candidate"
+    assert first.text == "fit two candidates"
     assert first.calls[0].arguments == {"window": 3}
     assert first.usage == {
         "input_tokens": 12,
@@ -676,6 +678,10 @@ def test_claude_provider_uses_the_python_sdk_without_native_tools(monkeypatch: p
     assert "setting_sources" not in options[0].values
     assert options[0].values["system_prompt"] == "system prompt"
     assert "resume" not in options[0].values
+    resumed = json.loads(options[1].prompt.split("<TASK_INPUT>")[1].split("</TASK_INPUT>")[0])
+    assert [(item["tool_call_id"], item["content"]) for item in resumed["messages"]] == [
+        (first.calls[0].id, '{"window":3}'), (first.calls[1].id, '{"window":5}'),
+    ]
     assert options[1].values["resume"] == "claude-session"
     assert options[1].values["tools"] == []
     assert all(option.values["max_turns"] == 3 for option in options)

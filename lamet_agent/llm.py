@@ -739,6 +739,15 @@ def _prepare_cli_schema(
     return _CliSchema(node.schema, decode)
 
 
+def _cli_followup(messages: list[Message]) -> list[Message]:
+    """Deliver every result from the last batch of tool calls to a resumed CLI thread."""
+    start = len(messages) - 1
+    if messages and messages[start].role == "tool":
+        while start > 0 and messages[start - 1].role == "tool":
+            start -= 1
+    return messages[start:]
+
+
 def _cli_task_input(
     *,
     transcript: list[dict[str, Any]],
@@ -871,7 +880,7 @@ class _CodexBackend:
         thread_key = self._thread_key(messages, prompt_digest)
         existing_thread = thread_key in self._threads
         transcript = []
-        source_messages = messages[-1:] if existing_thread else messages
+        source_messages = _cli_followup(messages) if existing_thread else messages
         for message in source_messages:
             if message.role == "system":
                 continue
@@ -1038,7 +1047,7 @@ class _ClaudeCodeBackend:
         thread_key = self._thread_key(messages, prompt_digest)
         session_id = self._sessions.get(thread_key)
         existing_session = session_id is not None
-        source_messages = messages[-1:] if existing_session else messages
+        source_messages = _cli_followup(messages) if existing_session else messages
         transcript = []
         for message in source_messages:
             if message.role == "system":
