@@ -15,6 +15,6 @@ def run(state: Any, _arguments: Mapping[str, Any]) -> dict[str, Any]:
         "ok": undone,
         "undone": undone,
         "remaining_issue_count": len(state.issues),
-        "issues": state.packets,
+        **state.issue_page(),
         "error": None if undone else "nothing to undo",
     }

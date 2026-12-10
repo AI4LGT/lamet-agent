@@ -1188,9 +1188,7 @@ class _AgentSession:
                 "task": "Complete this authored manifest through conversation with the user.",
                 "manifest_path": str(source),
                 "output_path": str(target),
-                "manifest": state.candidate,
-                "issue_count": len(state.issues),
-                "issues": state.packets,
+                **state.overview(),
             },
             separators=(",", ":"),
             ensure_ascii=False,
@@ -1227,7 +1225,7 @@ class _AgentSession:
         def invoke_call(name: str, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
             observation = run_planning_tool(state, name, arguments)
             if name == "apply_manifest_patch" and observation.get("ok"):
-                tui.show_patch(observation.get("edits", []), state)
+                tui.show_patch(state.revisions[-1]["edits"], state)
             if name == "finish_plan" and observation.get("ready"):
                 raw_changes = observation.get("changes")
                 terminal.update(

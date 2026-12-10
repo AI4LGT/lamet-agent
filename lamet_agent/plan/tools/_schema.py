@@ -18,6 +18,9 @@ def object_schema(
     }
 
 
+OFFSET = {"type": "integer", "minimum": 0, "description": "Start at this zero-based offset in the current result."}
+
+
 PATCH_SCHEMA = {
     "type": "array",
     "minItems": 1,
@@ -34,4 +37,4 @@ PATCH_SCHEMA = {
 }
 
 
-__all__ = ["PATCH_SCHEMA", "object_schema"]
+__all__ = ["OFFSET", "PATCH_SCHEMA", "object_schema"]

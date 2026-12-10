@@ -299,6 +299,105 @@ def test_plan_returns_invalid_read_path_to_model_and_continues(tmp_path: Path) -
     assert json.loads(path.read_text()) == document
 
 
+@pytest.mark.parametrize("job_count", [5, 500])
+def test_repair_one_field_keeps_large_authored_draft_out_of_conversation(tmp_path, job_count):
+    path, document = _review_manifest(tmp_path, include_seed=False)
+    job = document["stages"]["review"]["jobs"][0]
+    document["stages"]["review"]["jobs"] = [dict(job, id=f"unrelated_job_{i}") for i in range(job_count)]
+    path.write_text(json.dumps(document))
+    backend = _ScriptedBackend([
+        _AssistantResponse("", _ToolCall("root", "read_manifest", {})),
+        _AssistantResponse("", _ToolCall("field", "inspect_manifest_contract", {"path": "metadata.random_seed"})),
+        _AssistantResponse("Which random seed should the analysis use?"),
+        _AssistantResponse("", _ToolCall("patch", "apply_manifest_patch", {
+            "patches": [{"op": "add", "path": "/metadata/random_seed", "value": 1984}],
+        })),
+        _AssistantResponse("", _ToolCall("finish", "finish_plan", {"summary": "Seed set.", "changes": []})),
+    ])
+    output = create_session(backend).plan_manifest(
+        path, output_path=tmp_path / "planned.json", tui=_FakeTui(answers=["1984"], confirmations=[True]),
+    )
+
+    messages = backend.calls[-1][0]
+    initial = json.loads(messages[1].content)
+    assert initial["jobs_per_stage"] == {"review": job_count}
+    assert initial["issues"][0]["pointer"] == "/metadata/random_seed"
+    for message in messages[1:]:
+        assert "unrelated_job_" not in message.content
+        assert len(message.content) < 5000
+    assert json.loads(path.read_text()) == document
+    document["metadata"]["random_seed"] = 1984
+    assert json.loads(output.read_text()) == document
+
+
+def test_manifest_pages_are_navigable_and_undo_issues_are_bounded(tmp_path):
+    path, document = _review_manifest(tmp_path, include_seed=True)
+    key = "long/key~"
+    text = "αβγ" * 4000
+    jobs = [{"id": f"job{i}", key: text} for i in range(25)]
+    document["stages"]["review"]["jobs"] = jobs
+    state = PlanState(path, path, copy.deepcopy(document), copy.deepcopy(document))
+    state.refresh()
+    issues = []
+    offset = 0
+    while offset is not None:
+        page = run_planning_tool(state, "list_manifest_issues", {"offset": offset})
+        assert text not in json.dumps(page, ensure_ascii=False)
+        issues.extend(item["path"] for item in page["issues"])
+        offset = page["next_offset"]
+    assert issues == [issue.path for issue in state.issues]
+    assert len(issues) > len(page["issues"])
+
+    def read(path, offset=0):
+        return run_planning_tool(state, "read_manifest", {"path": path, "offset": offset})
+
+    pointer = "/stages/review/jobs"
+    first = read(pointer)
+    second = read(pointer, first["next_offset"])
+    assert second["children"][0]["id"] == jobs[first["next_offset"]]["id"]
+    fragments = []
+    offset = 0
+    while offset is not None:
+        page = read(f"{pointer}/0/long~1key~0", offset)
+        fragments.append(page["text"])
+        offset = page["next_offset"]
+    assert "".join(fragments) == text
+    assert read(pointer, -1)["ok"] is False
+    assert state.manifest_view(pointer)["value"] == jobs  # Terminal /show keeps the full authored view.
+
+    patched = run_planning_tool(state, "apply_manifest_patch", {
+        "patches": [{"op": "replace", "path": pointer, "value": []}],
+    })
+    assert patched["ok"] and patched["edited_paths"] == [pointer]
+    assert text not in json.dumps(patched, ensure_ascii=False)
+    undone = run_planning_tool(state, "undo_manifest_change", {})
+    assert undone["remaining_issue_count"] == len(issues)
+    assert undone["next_offset"] is not None
+    assert state.candidate == document
+    blocked = run_planning_tool(state, "finish_plan", {"summary": "Done.", "changes": []})
+    assert not blocked["ready"] and blocked["next_offset"] == undone["next_offset"]
+
+
+def test_contract_details_page_without_copying_the_draft_and_resolve_stage_defaults(tmp_path):
+    path, document = _review_manifest(tmp_path, include_seed=True)
+    document["stages"]["fourier_transform"] = {"jobs": [{"id": "unrelated_job"}] * 500}
+    state = PlanState(path, path, document, document)
+    jobs_path = "stages.fourier_transform.jobs"
+    page = run_planning_tool(state, "inspect_manifest_contract", {"path": jobs_path})
+    assert page["exists"] and page["next_offset"]
+    assert "unrelated_job" not in json.dumps(page)
+    following = run_planning_tool(
+        state, "inspect_manifest_contract", {"path": jobs_path, "offset": page["next_offset"]}
+    )
+    assert following["related_rules"] != page["related_rules"]
+    proposed = run_planning_tool(
+        state, "inspect_manifest_contract", {"path": "stages.fourier_transform.defaults.smooth"}
+    )
+    assert proposed["ok"] and not proposed["exists"]
+    assert proposed["next_offset"] is None
+    assert any(set(rule.get("choices", [])) == {"linear", "none"} for rule in proposed["related_rules"])
+
+
 def test_plan_can_continue_beyond_sixty_calls_and_tool_steps(tmp_path: Path) -> None:
     path, _document = _review_manifest(tmp_path, include_seed=True)
     backend = _ScriptedBackend([

@@ -1,7 +1,6 @@
-Read every current validator Issue without merging jobs or assuming that repeated
-gaps share one value. Each packet includes the current value, parent context,
-allowed siblings, and all related contract child rules.
+Read current validation issues in order with their paths, messages and physical
+meaning. Check each affected job before assuming repeated gaps share a value.
 
-Call schema: this tool takes no arguments; call it with `{}`. Translate the
-returned contract and physics evidence into understandable scientific questions
-instead of presenting unexplained keys or bare option tokens to the user.
+Call schema: optional `offset` starts at zero. Use `next_offset` to see more
+issues. Use each issue's JSON Pointer with read_manifest to inspect the current
+value or its parent, and its dotted path with inspect_manifest_contract for rules.

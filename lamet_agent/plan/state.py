@@ -15,15 +15,64 @@ import os
 import re
 import tempfile
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import Path
 from typing import Any, Literal, Mapping, Sequence, get_args, get_origin
 
-from ..contract import Depends, Issue, List, Provides, Recommends, Source, Suggests, Value
+from ..contract import (
+    Depends,
+    Issue,
+    List,
+    Provides,
+    Recommends,
+    Source,
+    Suggests,
+    Value,
+    _provider_aliases,
+    _translate_provider_path,
+)
 from ..manifest import Manifest, _BASE_RULES, _load_stage_contract
 
 _ALLOWED_PATCH_ROOTS = {"metadata", "stages", "systematics"}
 _MISSING = object()
 _PATH_PART = re.compile(r"([^\.\[\]]+)|\[(\d+)\]")
+_PAGE_SIZE = 8
+_INLINE_CHARS = 2048
+
+
+def _page_end(offset: int, size: int, total: int) -> dict[str, int | None]:
+    end = offset + size
+    return {"total": total, "next_offset": end if end < total else None}
+
+
+def _pointer(path: str) -> str:
+    return "".join("/" + str(part).replace("~", "~0").replace("/", "~1") for part in _dotted_parts(path))
+
+
+def _preview(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _fits_inline(value: Any) -> bool:
+    size = 0
+    for chunk in json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).iterencode(value):
+        size += len(chunk)
+        if size > _INLINE_CHARS:
+            return False
+    return True
+
+
+def _child_description(key: str | int, value: Any) -> dict[str, Any]:
+    child: dict[str, Any] = {"key": key}
+    if isinstance(value, (dict, list)):
+        child.update(type="object" if isinstance(value, dict) else "array", size=len(value))
+        if isinstance(value, dict) and isinstance(value.get("id"), str):
+            child["id"] = _preview(value["id"], 120)
+    elif isinstance(value, str) and len(value) > 120:
+        child.update(type="string", size=len(value))
+    else:
+        child["value"] = value
+    return child
 
 
 def _json_value(value: Any) -> Any:
@@ -203,7 +252,7 @@ def _issue_contract(issue_path: str) -> tuple[Sequence[Any], str, str]:
     if stage_match:
         stage_id, local = stage_match.groups()
         contract = _load_stage_contract(stage_id)
-        logical = re.sub(r"^jobs\[\d+\]", "jobs.job", local or "")
+        logical = re.sub(r"^(jobs\[\d+\]|defaults)(?=\.|$)", "jobs.job", local or "")
         return contract.JOB_RULES, logical, stage_id
     systematics_match = re.match(r"^systematics\.([a-z][a-z0-9_]*)(?:\.(.*))?$", issue_path)
     if systematics_match:
@@ -218,24 +267,25 @@ def _related_rules(issue_path: str) -> tuple[str, list[dict[str, Any]], list[str
         rules, logical, _owner = _issue_contract(issue_path)
     except ValueError:
         return issue_path, [], []
-    paths = [_rule_path(rule) for rule in rules]
+    aliases = _provider_aliases(rules)
+    paths = [_translate_provider_path(_rule_path(rule), aliases) for rule in rules]
     anchor = logical
     while anchor and not any(path == anchor or path.startswith(f"{anchor}.") for path in paths):
         anchor = anchor.rsplit(".", 1)[0] if "." in anchor else ""
     related = [
         _rule_description(rule)
-        for rule in rules
+        for rule, path in zip(rules, paths)
         if not anchor
-        or _rule_path(rule) == anchor
-        or _rule_path(rule).startswith(f"{anchor}.")
-        or (isinstance(rule, Provides) and rule.selector_path == anchor)
+        or path == anchor
+        or path.startswith(f"{anchor}.")
+        or (isinstance(rule, Provides) and _translate_provider_path(rule.selector_path, aliases) == anchor)
     ]
     parent = anchor.rsplit(".", 1)[0] if "." in anchor else ""
     allowed_children = sorted(
         {
             rule.child
             for rule in rules
-            if isinstance(rule, (Depends, Recommends)) and rule.parent == parent
+            if isinstance(rule, (Depends, Recommends)) and _translate_provider_path(rule.parent, aliases) == parent
         }
     )
     return anchor or logical, related, allowed_children
@@ -282,19 +332,39 @@ def validate_authored_candidate(path: Path, document: Mapping[str, Any]) -> list
 
 @dataclass
 class PlanState:
-    """Mutable authored candidate plus reversible edits and current Issue packets."""
+    """Authored draft, current validation issues and reversible edits."""
 
     manifest_path: Path
     output_path: Path
     original: dict[str, Any]
     candidate: dict[str, Any]
     issues: list[Issue] = field(default_factory=list)
-    packets: list[dict[str, Any]] = field(default_factory=list)
     revisions: list[dict[str, Any]] = field(default_factory=list)
 
     def refresh(self) -> None:
         self.issues = validate_authored_candidate(self.manifest_path, self.candidate)
-        self.packets = [issue_packet(self.candidate, issue) for issue in self.issues]
+
+    def issue_page(self, offset: int = 0) -> dict[str, Any]:
+        issues = [
+            {
+                "path": issue.path,
+                "pointer": _pointer(issue.path),
+                "message": _preview(issue.message, 512),
+                "physics": _preview(issue.physics, 512),
+                "suggested_question": _preview(issue.question, 512) if issue.question else None,
+            }
+            for issue in self.issues[offset : offset + _PAGE_SIZE]
+        ]
+        return {"issue_count": len(self.issues), "issues": issues, **_page_end(offset, len(issues), len(self.issues))}
+
+    def overview(self) -> dict[str, Any]:
+        stages = self.candidate.get("stages")
+        stages = stages if isinstance(stages, dict) else {}
+        counts = {}
+        for name, stage in islice(stages.items(), _PAGE_SIZE):
+            jobs = stage.get("jobs") if isinstance(stage, dict) else None
+            counts[name] = len(jobs) if isinstance(jobs, list) else None
+        return {"stage_count": len(stages), "jobs_per_stage": counts, **self.issue_page()}
 
     def manifest_view(self, pointer: str = "") -> dict[str, Any]:
         if pointer and not pointer.startswith("/"):
@@ -308,9 +378,49 @@ class PlanState:
             return {"ok": False, "error": f"manifest path does not exist: {pointer}"}
         return {"ok": True, "path": pointer or "/", "value": _json_value(value)}
 
-    def contract_view(self, path: str) -> dict[str, Any]:
-        packet = contract_packet(self.candidate, path)
-        return {"ok": bool(packet["related_rules"]), **packet}
+    def read_page(self, pointer: str, offset: int = 0) -> dict[str, Any]:
+        """Keep exact small subtrees and page through larger values in the current draft."""
+        if pointer and not pointer.startswith("/"):
+            return {"ok": False, "error": "path must be a JSON Pointer starting with '/' or the empty root pointer"}
+        value = _pointer_get(self.candidate, pointer)
+        if value is _MISSING:
+            return {"ok": False, "error": f"manifest path does not exist: {pointer}"}
+        result = {"ok": True, "path": pointer}
+        if not isinstance(value, (dict, list, str)):
+            if offset != 0:
+                return {"ok": False, "error": "offset applies to objects, arrays and strings"}
+            return {**result, "value": value}
+        if pointer and not offset and _fits_inline(value):
+            return {**result, "value": _json_value(value)}
+        if isinstance(value, str):
+            return {
+                **result,
+                "text": value[offset : offset + _INLINE_CHARS],
+                "offset": offset,
+                **_page_end(offset, _INLINE_CHARS, len(value)),
+            }
+        items = value.items() if isinstance(value, dict) else enumerate(value)
+        start = min(offset, len(value))
+        children = [_child_description(k, v) for k, v in islice(items, start, start + _PAGE_SIZE)]
+        return {
+            **result,
+            "type": "object" if isinstance(value, dict) else "array",
+            "children": children,
+            **_page_end(offset, len(children), len(value)),
+        }
+
+    def contract_view(self, path: str, offset: int = 0) -> dict[str, Any]:
+        anchor, rules, allowed = _related_rules(path)
+        return {
+            "ok": bool(rules),
+            "path": path,
+            "pointer": _pointer(path),
+            "contract_anchor": anchor,
+            "exists": _get_dotted(self.candidate, path) is not _MISSING,
+            "allowed_children": allowed,
+            "related_rules": rules[offset : offset + _PAGE_SIZE],
+            **_page_end(offset, _PAGE_SIZE, len(rules)),
+        }
 
     def apply(self, patches: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         before = copy.deepcopy(self.candidate)
@@ -333,9 +443,10 @@ class PlanState:
         self.refresh()
         return {
             "ok": True,
-            "edits": edits,
+            "edit_count": len(edits),
+            "edited_paths": [edit["path"] for edit in edits[:_PAGE_SIZE]],
             "remaining_issue_count": len(self.issues),
-            "issues": self.packets,
+            **self.issue_page(),
         }
 
     def undo(self) -> bool:

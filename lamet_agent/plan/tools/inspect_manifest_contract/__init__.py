@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from .._schema import object_schema
+from .._schema import OFFSET, object_schema
 
-PARAMETERS = object_schema({"path": {"type": "string"}}, required=["path"])
+PARAMETERS = object_schema({"path": {"type": "string"}, "offset": OFFSET}, required=["path"])
 
 
 def run(state: Any, arguments: Mapping[str, Any]) -> dict[str, Any]:
     path = arguments.get("path")
     if not isinstance(path, str) or not path:
         return {"ok": False, "error": "path must be a nonempty dotted manifest path"}
-    return state.contract_view(path)
+    return state.contract_view(path, arguments.get("offset", 0))

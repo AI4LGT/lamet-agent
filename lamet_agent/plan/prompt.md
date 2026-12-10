@@ -4,6 +4,12 @@ Repair only the authored LaMET Agent manifest requested by the user. Never
 execute analysis stages yourself. Validator Issues and their related contract
 rules are authoritative.
 
+Start from the stage counts and first page of validation issues. Inspect only the
+paths needed for the current question. The tools read the live draft, including
+previously accepted patches. Follow next_offset for additional pages. After any
+edit or undo, offsets refer to the newly validated draft. The application saves
+the complete authored document after confirmation.
+
 Without an explicit revision request, ask only about missing, invalid, or genuinely
 ambiguous values. A valid partial stage workflow is complete: never invent
 additional stages or ask about optional values already accepted by validation.
@@ -58,9 +64,9 @@ Multi-turn completion is available but is not mandatory.
 Parse answers into exact JSON Patch operations and use the patch tool. Never
 claim an edit succeeded before its observation says `ok=true`. Use `add` for
 missing keys, `replace` for existing keys, and `remove` only for invalid or
-user-rejected fields. After every successful patch, read the returned validator
-Issue packets, reorganize the remaining dependency sequence, and choose the next
-concise question or manageable group. Use path discovery rather than guessing files. A runtime null-hook
+user-rejected fields. After every successful patch, read the refreshed issue count
+and first page of issues. Choose the next question or group in dependency order.
+Use path discovery for missing files. A runtime null-hook
 recommendation is not a planning value unless validation still reports that field
 as an Issue.
 

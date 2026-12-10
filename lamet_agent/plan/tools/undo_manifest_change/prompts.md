@@ -3,4 +3,4 @@ as “undo that change” must call this tool immediately rather than being inte
 as a new manifest value.
 
 Call schema: this tool takes no arguments; call it with `{}`. The observation
-reports whether anything was undone and returns the refreshed validator Issues.
+reports whether anything was undone and returns the first page of refreshed validator issues.

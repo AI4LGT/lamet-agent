@@ -111,6 +111,9 @@ def run_planning_tool(state: Any, name: str, arguments: Mapping[str, Any]) -> di
     tool = _BY_NAME.get(name)
     if tool is None:
         return {"tool": name, "ok": False, "error": f"unknown planning tool {name!r}"}
+    offset = arguments.get("offset", 0)
+    if type(offset) is not int or offset < 0:
+        return {"tool": name, "ok": False, "error": "offset must be a nonnegative integer"}
     return {"tool": name, **tool.handler(state, arguments)}
 
 

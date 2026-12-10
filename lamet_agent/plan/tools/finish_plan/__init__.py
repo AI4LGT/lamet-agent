@@ -22,5 +22,5 @@ def run(state: Any, arguments: Mapping[str, Any]) -> dict[str, Any]:
         "summary": arguments.get("summary"),
         "changes": arguments.get("changes"),
         "error": None if not state.issues else "manifest still has validator issues",
-        "issues": state.packets,
+        **state.issue_page(),
     }

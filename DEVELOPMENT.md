@@ -562,13 +562,15 @@ implicitly enabled merely because a directory exists.
 
 - `original`: the authored document loaded at entry;
 - `candidate`: the current in-memory document;
-- `issues`/`packets`: validator results plus related contract subtrees;
+- `issues`: validator results;
 - `revisions`: prior candidates and edit descriptions used by undo.
 
-Issue packets include the failing path, current and parent values, physical
-explanation, allowed children, and all related descendant rules. This lets the
-model ask coherent questions without placing field-specific policy in the Plan
-controller prompt.
+Plan starts with stage/job counts and the first page of validation issues.
+The model reads the live candidate by JSON Pointer. Large subtrees return a
+page of children and long strings return slices. The contract inspector pages
+through related rules for a dotted path. Patch and undo refresh all issues
+and return the first page. The terminal's `/show` and `/issues` commands
+still display the full requested data locally.
 
 Manifest mutation uses the `add`, `replace`, and `remove` subset of JSON Patch.
 Patches are restricted to `/metadata`, `/stages`, and `/systematics`, applied to

@@ -1,7 +1,8 @@
-Read the current in-memory authored manifest, or one subtree, when the user asks
-to see or understand current settings. Use it for informational questions as well
-as edits, and never infer a current value from stale conversation text.
+Read a field in the current authored draft, or browse its structure to locate a job.
 
-Call schema: `path` is an optional JSON Pointer string. Omit it or use an empty
-string to read the complete manifest. The observation returns the resolved path
-and current JSON value, or an error when the path does not exist.
+Call schema: `path` is a JSON Pointer. Omit it or use the empty string to list
+root keys. Small subtrees return their exact value. Large objects and arrays
+list child keys or indices, sizes, and job IDs where present. Append a child key
+to the pointer (escape ~ as ~0 and / as ~1) to read its value. Long strings
+return text chunks. Pass the returned `next_offset` as `offset` for another
+page at the same path. A null next_offset marks the end.
