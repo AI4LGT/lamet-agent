@@ -188,6 +188,27 @@ def test_natural_control_tools_read_and_undo_without_a_diff(tmp_path: Path) -> N
     assert finish_schema["function"]["parameters"]["required"] == ["summary", "changes"]
 
 
+def test_full_issue_packets_are_built_only_on_explicit_local_access(tmp_path, monkeypatch):
+    import lamet_agent.plan.state as planning_state
+
+    path, document = _review_manifest(tmp_path, include_seed=False)
+    state = PlanState(path, path, document, copy.deepcopy(document))
+    original_packet = planning_state.issue_packet
+    calls = []
+
+    def record_packet(candidate, issue):
+        calls.append(issue.path)
+        return original_packet(candidate, issue)
+
+    monkeypatch.setattr(planning_state, "issue_packet", record_packet)
+    state.refresh()
+    assert state.overview()["issue_count"] == 1
+    assert run_planning_tool(state, "list_manifest_issues", {})["issue_count"] == 1
+    assert calls == []
+    assert state.packets[0]["parent"]["value"] == document["metadata"]
+    assert calls == ["metadata.random_seed"]
+
+
 def test_every_planning_tool_owns_its_implementation_prompt_and_schema() -> None:
     tools_root = Path(planning_tools_package.__file__).parent
     controller_prompt = planning_controller_prompt()

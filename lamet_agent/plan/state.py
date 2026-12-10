@@ -344,6 +344,11 @@ class PlanState:
     def refresh(self) -> None:
         self.issues = validate_authored_candidate(self.manifest_path, self.candidate)
 
+    @property
+    def packets(self) -> list[dict[str, Any]]:
+        """Build full validator evidence when a local caller explicitly requests it."""
+        return [issue_packet(self.candidate, issue) for issue in self.issues]
+
     def issue_page(self, offset: int = 0) -> dict[str, Any]:
         issues = [
             {
