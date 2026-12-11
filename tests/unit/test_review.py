@@ -349,13 +349,13 @@ def test_review_consistency_ignores_denominator_momentum_but_checks_ensemble(tmp
                     "job_id": "ca_p4",
                     "stage_id": "correlator_analysis",
                     "ensemble": ensemble,
-                    "attrs": {"momentum_gev": 1.72},
+                    "attrs": {"momentum_gev": 1.72, "xi": 0.2},
                 },
                 {
                     "job_id": "rn_p4",
                     "stage_id": "renormalization",
                     "ensemble": ensemble,
-                    "attrs": {"momentum_gev": 1.72},
+                    "attrs": {"momentum_gev": 1.72, "xi": 0.25},
                 },
             ],
             "review_bundle": {
@@ -375,7 +375,11 @@ def test_review_consistency_ignores_denominator_momentum_but_checks_ensemble(tmp
 
     check_consistency(context)
 
-    assert context.state["consistency"]["findings"] == []
+    assert [
+        (finding["field"], finding["status"])
+        for finding in context.state["consistency"]["findings"]
+        if finding["field"] == "xi"
+    ] == [("xi", "warning")]
 
 
 def test_review_renderer_uses_chinese_headings_and_selected_references(tmp_path: Path) -> None:

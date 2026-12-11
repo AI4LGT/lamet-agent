@@ -270,18 +270,10 @@ def prepare(context: ToolContext) -> tuple[Any, float]:
         final_pz = float(sink_momentum[2] * data.ensemble.k_s)
         delta_momentum = float((sink_momentum[2] - source_momentum[2]) * data.ensemble.k_s)
         average_momentum = 0.5 * (final_pz + initial_pz)
-        initial_energy = float(
-            np.sqrt(float(data.ensemble.m_pi) ** 2 + (float(data.ensemble.k_s) * np.linalg.norm(source_momentum)) ** 2)
-        )
-        final_energy = float(
-            np.sqrt(float(data.ensemble.m_pi) ** 2 + (float(data.ensemble.k_s) * np.linalg.norm(sink_momentum)) ** 2)
-        )
-        delta_spatial_sq = (float(data.ensemble.k_s) ** 2) * sum(
-            (sink - source) ** 2 for sink, source in zip(sink_momentum, source_momentum)
-        )
         xi_value = data.attrs.get("xi")
         t_value = data.attrs.get("t_gev2")
         attrs = dict(data.attrs)
+        attrs.pop("t_gev2", None)
         attrs.update(
             {
                 "initial_momentum": json.dumps(source_momentum),
@@ -296,11 +288,24 @@ def prepare(context: ToolContext) -> tuple[Any, float]:
                 and not isinstance(xi_value, bool)
                 and math.isfinite(float(xi_value))
                 else _derive_xi(final_pz, initial_pz),
-                "t_gev2": float(t_value)
-                if isinstance(t_value, (int, float))
-                else (final_energy - initial_energy) ** 2 - delta_spatial_sq,
             }
         )
+        if isinstance(t_value, (int, float)) and not isinstance(t_value, bool):
+            attrs["t_gev2"] = float(t_value)
+        elif np.array_equal(source_momentum, sink_momentum):
+            attrs["t_gev2"] = 0.0
+        elif str(data.attrs.get("hadron", "")).strip().lower() == "pion":
+            initial_energy = np.sqrt(
+                float(data.ensemble.m_pi) ** 2 + (float(data.ensemble.k_s) * np.linalg.norm(source_momentum)) ** 2
+            )
+            final_energy = np.sqrt(
+                float(data.ensemble.m_pi) ** 2 + (float(data.ensemble.k_s) * np.linalg.norm(sink_momentum)) ** 2
+            )
+            delta_spatial_sq = (float(data.ensemble.k_s) ** 2) * sum(
+                (sink - source) ** 2 for sink, source in zip(sink_momentum, source_momentum)
+            )
+            attrs["t_gev2"] = float((final_energy - initial_energy) ** 2 - delta_spatial_sq)
+            attrs["t_energy_source"] = "pion_dispersion"
         from lamet_agent.data import EnsembleData
 
         data = EnsembleData(

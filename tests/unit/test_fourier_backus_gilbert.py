@@ -145,3 +145,107 @@ def test_bg_rejects_fractional_coordinates_before_reconstructing():
 
     with pytest.raises(ValueError, match="consecutive integer"):
         backus_gilbert_transform(bg_data([0, 0.15, 0.25]), [-0.1, 0.1])
+
+
+def test_gpd_bg_plot_uses_shared_kinematic_label(tmp_path, monkeypatch):
+    import json
+    import pytest
+
+    from lamet_agent.agent import ToolContext
+    from lamet_agent.data import EnsembleData, EnsembleInfo
+    from lamet_agent.stages.fourier_transform import workflow
+    import lamet_agent.plotting as plotting
+
+    ensemble = EnsembleInfo("toy", "toy", 0.1, 0.1, 32, 64, 0.2)
+    z = [0.0, 0.1, 0.2]
+    initial_energy = np.sqrt(ensemble.m_pi**2 + (2 * ensemble.k_s) ** 2)
+    final_energy = np.sqrt(ensemble.m_pi**2 + (3 * ensemble.k_s) ** 2)
+    t_gev2 = (final_energy - initial_energy) ** 2 - ensemble.k_s**2
+    source = EnsembleData(
+        ensemble,
+        "bootstrap",
+        [np.ones((1, 1, len(z)), dtype=complex) for _ in range(3)],
+        ["gpd", "flavor", "z"],
+        {"gpd": ["H"], "flavor": ["u-d"], "z": z},
+        attrs={
+            "coord_unit": "fm",
+            "source_momentum": json.dumps([0, 0, 2]),
+            "sink_momentum": json.dumps([0, 0, 3]),
+            "momentum_gev": 2.5 * ensemble.k_s,
+            "phase_transfer_gpd": "barpsi_at_0",
+            "xi": 0.2,
+            "t_gev2": t_gev2,
+            "target_observable": "gpd",
+            "source_component": "both",
+        },
+    )
+    captured = {}
+
+    def transform(data, x, **_kwargs):
+        captured["data"] = data
+        output = EnsembleData(
+            data.ensemble,
+            data.resample,
+            [np.ones((1, 1, len(x))) for _ in range(3)],
+            ["gpd", "flavor", "x"],
+            {"gpd": ["H"], "flavor": ["u-d"], "x": list(x)},
+            attrs={
+                **data.attrs,
+                "output_component": "both",
+                "momentum_gev": data.attrs["momentum_gev"],
+                "bg_phase": "x*Pz[GeV]*z[fm]/hbarc",
+                "bg_zmax_lattice": 2.0,
+                "bg_zmax_effective_lattice": 2.0,
+                "bg_xc": 1.0,
+                "bg_rho": 0.001,
+            },
+        )
+        return output, {"resolution_spread_mean": 0.1}
+
+    monkeypatch.setattr(workflow, "load_data", lambda _input: source)
+    monkeypatch.setattr(workflow, "bind_sample_error_mode", lambda data, _metadata: data)
+    monkeypatch.setattr(workflow, "backus_gilbert_transform", transform)
+    curves = []
+    layouts = []
+    monkeypatch.setattr(plotting, "start_plot", lambda: None)
+    monkeypatch.setattr(plotting, "errorband", lambda x, y, **kwargs: curves.append((x, kwargs["label"])))
+    monkeypatch.setattr(plotting, "series_color", lambda index: f"c{index}")
+    monkeypatch.setattr(plotting, "configure_plot", lambda **kwargs: layouts.append(kwargs))
+    monkeypatch.setattr(plotting, "save_figure", lambda *paths: None)
+    context = ToolContext(
+        {"metadata": {"target_observable": "gpd", "sample_error_mode": "variance"}},
+        tmp_path / "manifest.json",
+        "fourier_transform",
+        "gpd_bg",
+        {
+            "method": "backus_gilbert",
+            "phase_transfer_gpd": "barpsi_at_0",
+            "gpd_component": "all",
+            "gpd_flavor": "all",
+            "quasi_y_ls": [-0.2, 0.0, 0.2],
+            "zmax": 2,
+            "xc_bg": 1.0,
+            "rho": 0.001,
+        },
+        {"input": source},
+        {},
+        {},
+        tmp_path,
+        np.random.default_rng(1),
+    )
+    context.finish = lambda output, summary: captured.update(output=output, summary=summary)
+
+    workflow.run(context, None)
+
+    assert captured["data"].coords["z"] == z
+    assert captured["data"].attrs["momentum_gev"] == 2.5 * ensemble.k_s
+    assert captured["data"].attrs["xi"] == pytest.approx(0.2)
+    assert captured["data"].attrs["t_gev2"] == t_gev2
+    assert len(curves) == 1 and "BG" in curves[0][1] and "Re" in curves[0][1] and "Im" in curves[0][1]
+    assert layouts == [{
+        "xlabel": r"$x$",
+        "ylabel": r"$\widetilde q_{\mathrm{BG}}(x)$",
+        "legend": True,
+        "legend_below": True,
+        "title": rf"$Q^2={-t_gev2:.2f}\,\mathrm{{GeV}}^2$, $\xi=0.20$, $a=0.10\,\mathrm{{fm}}$",
+    }]

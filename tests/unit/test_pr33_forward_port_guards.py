@@ -5,10 +5,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from lamet_agent.agent import ToolContext
 from lamet_agent.data import EnsembleData, EnsembleInfo
 from lamet_agent.kernels.implementation import HBAR_C_GEV_FM
 from lamet_agent.stages.correlator_analysis._publish import _longitudinal_skewness
-from lamet_agent.stages.fourier_transform._inspection import _derive_xi, _rephase_measured_gpd
+from lamet_agent.stages.fourier_transform._inspection import _derive_xi, _rephase_measured_gpd, prepare
 from lamet_agent.stages.fourier_transform.physics import _gpd_output_component
 from lamet_agent.stages.matching._inspection import _context_kernel_parameters
 from lamet_agent.stages.renormalization.physics import hybrid_ratio
@@ -21,6 +22,50 @@ def test_gpd_xi_zero_average_momentum_is_rejected_at_both_stage_boundaries():
         _longitudinal_skewness(-1.0, 1.0, required=True)
     assert _longitudinal_skewness(-1.0, 1.0, required=False) is None
     assert _derive_xi(3.0, 1.0) == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize("hadron,has_t", [("pion", True), ("proton", False)])
+def test_fourier_gpd_q2_fallback_uses_pion_mass_only_for_pion(tmp_path, hadron, has_t):
+    ensemble = EnsembleInfo("toy", "toy", 0.093, 0.093, 32, 64, 0.26)
+    data = EnsembleData(
+        ensemble,
+        "bootstrap",
+        [np.ones(3, dtype=complex), np.ones(3, dtype=complex)],
+        ["z"],
+        {"z": [0.0, 0.093, 0.186]},
+        attrs={
+            "coord_unit": "fm", "parton": "quark", "gfix": "GI", "polarization": "unpolarized",
+            "hadron": hadron, "source_momentum": "[0, 0, 2]", "sink_momentum": "[0, 0, 3]",
+            "momentum_gev": 3 * ensemble.k_s,
+            "phase_convention": "Q200 direction and case averaging",
+        },
+    )
+    context = ToolContext(
+        {"metadata": {"sample_error_mode": "variance", "target_observable": "gpd", "parton": "quark"}},
+        tmp_path / "manifest.json",
+        "fourier_transform",
+        "gpd_q2",
+        {"gpd_component": "all", "gpd_flavor": "all", "phase_transfer_gpd": "barpsi_at_0",
+         "scheme_scan": {"sector": "full"}},
+        {"input": data},
+        {},
+        {},
+        tmp_path,
+        np.random.default_rng(1),
+    )
+
+    prepared, _ = prepare(context)
+
+    assert prepared.attrs["xi"] == pytest.approx(0.2)
+    if has_t:
+        p_i = np.asarray([0.0, 0.0, 2.0]) * ensemble.k_s
+        p_f = np.asarray([0.0, 0.0, 3.0]) * ensemble.k_s
+        e_i = np.sqrt(ensemble.m_pi**2 + np.dot(p_i, p_i))
+        e_f = np.sqrt(ensemble.m_pi**2 + np.dot(p_f, p_f))
+        assert prepared.attrs["t_gev2"] == pytest.approx((e_f - e_i) ** 2 - ensemble.k_s**2)
+        assert prepared.attrs["t_energy_source"] == "pion_dispersion"
+    else:
+        assert "t_gev2" not in prepared.attrs
 
 
 @pytest.mark.parametrize(

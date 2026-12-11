@@ -13,6 +13,7 @@ from lamet_agent.agent import LlmSession, ToolContext
 from lamet_agent.data import EnsembleData
 from lamet_agent.parallel import FitNumericalError
 from lamet_agent.ui import warning
+from lamet_agent.stages._reporting import kinematic_series_label
 from lamet_agent.stages.fourier_transform._inspection import run as inspect
 from lamet_agent.stages.fourier_transform._scan import attempt, publish
 from lamet_agent.stages.fourier_transform.ask import revise
@@ -167,24 +168,43 @@ def run(context: ToolContext, session: LlmSession) -> None:
 
         sample_error_mode = str(context.manifest["metadata"]["sample_error_mode"])
         plot_values = np.moveaxis(
-            np.asarray(output.real.average(sample_error_mode), dtype=object),
+            np.asarray(output.average(sample_error_mode), dtype=object),
             output.dims.index("x"),
             -1,
         )
         plot_dimensions = [dimension for dimension in output.dims if dimension != "x"]
+        kinematic_label = kinematic_series_label(
+            output.attrs,
+            spacing_fm=getattr(output.ensemble, "a_s", None),
+            fallback=context.job_id,
+        )
+        source_label = {
+            "re": r"from $\mathrm{Re}\,h$",
+            "im": r"from $\mathrm{Im}\,h$",
+            "both": r"from $\mathrm{Re}\,h$ and $\mathrm{Im}\,h$",
+        }.get(str(output.attrs.get("source_component", "both")), "from matrix element")
         start_plot()
         for series_index, index in enumerate(np.ndindex(plot_values.shape[:-1])):
-            label = ", ".join(
+            channel_label = ", ".join(
                 f"{dimension}={output.coords[dimension][coordinate_index]}"
                 for dimension, coordinate_index in zip(plot_dimensions, index)
             )
+            label = ", ".join(value for value in ("BG", source_label, channel_label) if value)
+            if not plot_dimensions:
+                label = f"{label}, {kinematic_label}"
             errorband(
                 output.coords["x"],
                 plot_values[index],
                 color=series_color(series_index),
-                label=label or str(output.name or context.job_id),
+                label=label,
             )
-        configure_plot(xlabel=r"$x$", ylabel="BG quasi-distribution", legend=True)
+        configure_plot(
+            xlabel=r"$x$",
+            ylabel=r"$\widetilde q_{\mathrm{BG}}(x)$",
+            legend=True,
+            legend_below=bool(plot_dimensions),
+            title=kinematic_label if plot_dimensions else None,
+        )
         save_figure(directory / "plots" / "output_xdep.pdf")
         context.finish(
             output,

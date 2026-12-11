@@ -174,7 +174,7 @@ def run(context: ToolContext) -> dict[str, object]:
                     if key in {
                         "hadron", "kernel_operator", "parton", "target_observable", "observable",
                         "polarization", "gfix", "coord_unit", "momentum_gev", "initial_momentum_gev",
-                        "final_momentum_gev", "t_gev2", "renormalization_scheme", "kernel_id",
+                        "final_momentum_gev", "t_gev2", "xi", "renormalization_scheme", "kernel_id",
                         "input_renormalization_scheme", "output_renormalization_scheme",
                         "resample_id", "resample_lineage", "replica_frame_id", "bT_fm", "units",
                         "jackknife_groups", "jackknife_layout", "central_estimator",

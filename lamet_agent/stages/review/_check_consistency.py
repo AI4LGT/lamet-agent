@@ -166,7 +166,9 @@ def run(context: ToolContext) -> dict[str, object]:
             groups = {
                 "identity": ("hadron", "kernel_operator", "parton", "target_observable", "polarization", "gfix"),
                 "units": ("coord_unit",),
-                "kinematics": ("momentum_gev", "initial_momentum_gev", "final_momentum_gev", "t_gev2", "ensemble"),
+                "kinematics": (
+                    "momentum_gev", "initial_momentum_gev", "final_momentum_gev", "t_gev2", "xi", "ensemble"
+                ),
                 "schemes": (
                     ("renormalization_scheme", "kernel_id")
                     if source_stage == "matching"
