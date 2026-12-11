@@ -2,6 +2,7 @@
 
 import json
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import h5py
 import numpy as np
@@ -9,6 +10,7 @@ import pytest
 
 from lamet_agent.contract import evaluate_rules
 from lamet_agent.data import EnsembleData, EnsembleInfo, merge_sample_lineage
+from lamet_agent.stages.correlator_analysis import _input
 from lamet_agent.stages.correlator_analysis._input import (
     _finite_fit_configurations,
     ensure_raw_correlators,
@@ -109,8 +111,8 @@ def _descriptor(tmp_path):
                 "current": {"kernel_operator": "g5", "parton": "quark", "renormalization_scheme": "ratio"},
                 "source_sink_separation": None,
             })
-    path = tmp_path / "correlators.json"
-    path.write_text(json.dumps({"correlators": records}))
+    path = tmp_path / "correlators"
+    path.write_text("correlators:  # shared ensemble\n" + "".join(f"  - {json.dumps(record)}\n" for record in records))
     return path, ensemble
 
 
@@ -122,7 +124,9 @@ def test_group_preflight_unions_invalid_configs_only_over_all_authored_fit_domai
         "defaults": {"fit_scope": ["qda"], "component": "both", "pt2_windows": [{"tmin": 2, "tmax": 5}]},
         "jobs": jobs,
     }}}
-    group = prepare_resampling_groups(document, tmp_path)["shared"]
+    with patch.object(_input, "_read_config", wraps=_input._read_config) as parse:
+        group = prepare_resampling_groups(document, tmp_path)["shared"]
+    parse.assert_called_once_with(path)
     assert group["retained_indices"] == [0, 3, 4, 5]
     assert group["excluded_indices"] == [1, 2]
     assert group["exclusion_reasons"] == {

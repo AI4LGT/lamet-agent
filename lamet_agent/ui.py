@@ -44,6 +44,7 @@ from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 
 from .banner import BANNER
+from .manifest import _dump_manifest, _is_yaml, load_manifest
 
 _COMMANDS = ("/show", "/issues", "/undo", "/edit", "/save", "/help", "/quit")
 _ANSI_RESET = "\033[0m"
@@ -547,19 +548,18 @@ class TerminalUi(PlainUi):
 
     def _edit(self, state: Any) -> None:
         editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
-        descriptor, name = tempfile.mkstemp(suffix=".json", prefix="lamet-plan-")
+        suffix = state.output_path.suffix if _is_yaml(state.output_path) else ".json5"
+        descriptor, name = tempfile.mkstemp(suffix=suffix, prefix="lamet-plan-")
         path = Path(name)
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                handle.write(json.dumps(state.candidate, indent=2, ensure_ascii=False) + "\n")
+                handle.write(_dump_manifest(state.candidate, path))
             with self._foreground():
                 subprocess.run([*shlex.split(editor), str(path)], check=True)
-            document = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(document, dict):
-                raise ValueError("edited manifest root must be an object")
+            document = load_manifest(path).document
             state.replace_candidate(document, note="user external editor")
             self.log(f"Edited manifest loaded; {len(state.issues)} validation issues remain.")
-        except (OSError, subprocess.CalledProcessError, ValueError, json.JSONDecodeError) as exc:
+        except (OSError, subprocess.CalledProcessError, ValueError) as exc:
             self.log(f"Editor changes were not applied: {exc}", level="error")
         finally:
             try:
@@ -595,7 +595,8 @@ class TerminalUi(PlainUi):
         return True
 
     def ask_output_path(self, source: Path) -> str:
-        suggested = f"{source.stem}.planned.json"
+        suffix = source.suffix if _is_yaml(source) else ".json"
+        suggested = f"{source.stem}.planned{suffix}"
         directory = os.path.relpath(source.parent) + os.sep
         self.log(
             "\n● Planner\n  Output filename for the revised manifest?\n"

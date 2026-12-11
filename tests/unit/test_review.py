@@ -189,7 +189,7 @@ def test_review_literature_filters_structured_metadata_and_accepts_explicit_tags
         },
     ]
     catalog_path = tmp_path / "arxiv.json"
-    catalog_path.write_text(json.dumps({"papers": records}), encoding="utf-8")
+    catalog_path.write_text("{ /* custom catalog */ papers: " + json.dumps(records) + ",}", encoding="utf-8")
     manifest = {
         "metadata": {"run_id": "review", "target_observable": "pdf", "parton": "quark"},
         "stages": {"review": {"jobs": [{"id": "review", "inputs": {"results": []}}]}},

@@ -20,6 +20,8 @@ dependencies = [
   "h5py>=3.11,<4",
   "netCDF4>=1.7,<2",
   "prompt_toolkit>=3.0.52,<4",
+  "json5>=0.17,<1",
+  "ruamel.yaml>=0.18,<0.20",
   "jsonschema>=4.18,<5",
 ]
 

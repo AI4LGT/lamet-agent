@@ -7,10 +7,12 @@ import json
 from pathlib import Path
 
 import pytest
+from ruamel.yaml import YAML
 
 import lamet_agent.plan.tools as planning_tools_package
 from lamet_agent.agent import create_session
 from lamet_agent.llm import _AssistantResponse, _ToolCall
+from lamet_agent.manifest import load_manifest
 from lamet_agent.plan.state import PlanState
 from lamet_agent.plan.tools import (
     PLANNING_TOOLS,
@@ -470,9 +472,9 @@ def test_cli_run_invalid_manifest_plans_then_runs_accepted_manifest(
         def validate_manifest(self, manifest, **_kwargs):
             return manifest.validate()
 
-        def plan_manifest(self, manifest_path, **_kwargs):
+        def plan_manifest(self, manifest, **_kwargs):
             assert _kwargs["run_after"] is True
-            events.append(("plan", Path(manifest_path).resolve()))
+            events.append(("plan", manifest.path))
             return accepted
 
         def run_manifest(self, manifest):
@@ -501,6 +503,122 @@ def test_cli_validate_never_constructs_an_llm_backend(tmp_path: Path, monkeypatc
     )
 
     assert cli.main(["validate", str(path)]) == 1
+
+
+def test_cli_validate_accepts_json5(tmp_path: Path) -> None:
+    from lamet_agent.__main__ import main
+
+    path, document = _review_manifest(tmp_path, include_seed=True)
+    path.write_text("// run configuration\n" + json.dumps(document)[:-1] + ",}", encoding="utf-8")
+    assert main(["validate", str(path)]) == 0
+
+
+def test_config_reader_handles_yaml_and_ambiguous_json5_by_content(tmp_path: Path) -> None:
+    source = tmp_path / "draft.json"
+    source.write_text("metadata:\n  run_id: YAML草稿\nstages: {}\n", encoding="utf-8")
+    assert load_manifest(source).metadata["run_id"] == "YAML草稿"
+
+    draft = tmp_path / "draft.yaml"
+    draft.write_text('{"metadata": {workers:12, "run_id":// name\n"test"}, stages: {},}', encoding="utf-8")
+    assert load_manifest(draft).document == {"metadata": {"workers": 12, "run_id": "test"}, "stages": {}}
+
+
+def test_plan_compresses_repeated_inputs_and_issues_without_changing_the_draft(tmp_path: Path) -> None:
+    path, document = _review_manifest(tmp_path, include_seed=True)
+    missing = str(tmp_path / "missing_result.nc")
+    jobs = [
+        {"id": f"review_{i}", "inputs": {"results": [{"file": missing}]}}
+        for i in range(30)
+    ]
+    document["stages"]["review"]["jobs"] = jobs
+    path.write_text(json.dumps(document), encoding="utf-8")
+    edit = {"op": "replace", "path": "/stages/review/jobs/0/inputs/results/0/file", "value": "source.json"}
+    backend = _ScriptedBackend([
+        _AssistantResponse("", _ToolCall("edit", "apply_manifest_patch", {"patches": [edit]})),
+        _AssistantResponse("", _ToolCall("read", "read_manifest", {})),
+        _AssistantResponse("", _ToolCall("undo", "undo_manifest_change", {})),
+        _AssistantResponse("", _ToolCall("list", "list_manifest_issues", {})),
+        _AssistantResponse("", _ToolCall("cancel", "cancel_plan", {})),
+    ])
+    assert create_session(backend).plan_manifest(path, output_path=tmp_path / "plan.yaml", tui=_FakeTui()) is None
+
+    initial = backend.calls[0][0][-1].content
+    payload = YAML(typ="safe", pure=True).load(initial)
+    assert payload["manifest"] == document
+    assert initial.count(missing) < len(jobs)
+    assert payload["issue_count"] == len(payload["issues"]) == len(jobs)
+    assert payload["issues"][0]["details"] is payload["issues"][1]["details"]
+    assert payload["issues"][0]["path"] != payload["issues"][1]["path"]
+
+    observations = {
+        message.tool_call_id: YAML(typ="safe", pure=True).load(json.loads(message.content)["data_yaml"])
+        for message in backend.calls[-1][0] if message.role == "tool"
+    }
+    assert len(observations["edit"]["issues"]) == len(jobs) - 1
+    edited = observations["read"]["value"]["stages"]["review"]["jobs"]
+    assert edited[0]["inputs"]["results"][0]["file"] == "source.json"
+    assert edited[1:] == jobs[1:]
+    assert observations["undo"]["issues"] == observations["list"]["issues"] == payload["issues"]
+    assert json.loads(path.read_text(encoding="utf-8")) == document
+
+
+def test_plan_converts_between_json_and_yaml(tmp_path: Path) -> None:
+    from lamet_agent.__main__ import main
+
+    source, document = _review_manifest(tmp_path, include_seed=True)
+    yaml_path = tmp_path / "plan.yml"
+    result = tmp_path / "roundtrip.json"
+    session = create_session(_ScriptedBackend([]))
+    tui = _FakeTui(confirmations=[True, True])
+
+    assert session.plan_manifest(source, output_path=yaml_path, tui=tui) == yaml_path
+    assert yaml_path.read_text(encoding="utf-8").startswith("metadata:\n")
+    assert main(["validate", str(yaml_path)]) == 0
+    assert session.plan_manifest(yaml_path, output_path=result, tui=tui) == result
+    assert json.loads(result.read_text(encoding="utf-8")) == document
+
+
+def test_yaml_aliases_survive_save_and_edits_are_local(tmp_path: Path) -> None:
+    path = tmp_path / "draft.yaml"
+    path.write_text(
+        """metadata:
+  run_id: 示例  # YAML comment
+stages:
+  correlator_analysis:
+    jobs:
+      - id: first
+        pt2_windows: &windows [{tmin: 4, tmax: 12}]
+        svdcut: 1e-6
+      - id: second
+        pt2_windows: *windows
+      - id: third
+        pt2_windows: *windows
+  review: {}
+""",
+        encoding="utf-8",
+    )
+    document = load_manifest(path).document
+    state = PlanState(path, path, document, copy.deepcopy(document))
+    patch = {"op": "replace", "path": "/stages/correlator_analysis/jobs/1/pt2_windows/0/tmin", "value": 7}
+    assert state.apply([patch])["ok"]
+    state.save()
+    saved = load_manifest(path).document
+    assert saved["metadata"]["run_id"] == "示例"
+    assert list(saved["stages"]) == ["correlator_analysis", "review"]
+    jobs = saved["stages"]["correlator_analysis"]["jobs"]
+    assert jobs[0]["svdcut"] == 1e-6
+    assert [job["pt2_windows"][0]["tmin"] for job in jobs] == [4, 7, 4]
+    assert jobs[0]["pt2_windows"] is jobs[2]["pt2_windows"]
+    assert state.undo()
+    assert state.candidate == document
+
+
+@pytest.mark.parametrize("text", ["stages: [", "stages: &loop [*loop]", "metadata: !!python/object:dict {}"])
+def test_invalid_yaml_reports_the_source_file(tmp_path, text):
+    path = tmp_path / "bad.yaml"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match=r"bad\.yaml"):
+        load_manifest(path)
 
 
 def test_plan_uses_unique_shared_transcripts_for_response_repair(tmp_path):

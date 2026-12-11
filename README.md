@@ -50,7 +50,7 @@ uv pip install -e ".[codex]"
 
 ### Other providers
 
-API providers (`openai`, `anthropic`, `gemini`, `grok`, `deepseek`, or a custom
+API providers (`openai`, `anthropic`, `google`, `xai`, `deepseek`, or a custom
 HTTP(S) OpenAI-compatible URL) need `python3 -m pip install -e .` (no `[codex]`
 extra) and a key via `--api-key-file` or the provider's environment variable.
 See [Providers and models](#providers-and-models) for details.
@@ -92,7 +92,7 @@ lamet-agent {validate,plan,run} ...
 lamet-agent validate MANIFEST
 ```
 
-Validate reads JSON or JSONC and performs no LLM communication. It checks the
+Validate reads JSON5 or YAML manifests and performs no LLM communication. It checks the
 manifest envelope, stage contracts, systematics declarations, job DAG, paths,
 correlator descriptors, and kernel parameters.
 
@@ -123,7 +123,7 @@ beside its source manifest so relative input paths preserve their meaning.
 If neither option is set, Plan first asks for an output filename, resolved relative
 to the source manifest's directory. The terminal displays that directory as a fixed
 prefix relative to the current working directory. Only the filename is editable,
-prefilled with `<manifest>.planned.json`;
+prefilled with `<manifest>.planned.json` or the source's `.yaml` or `.yml` equivalent;
 edit it or press Enter to accept. Clear the input to save in place; in plain-text
 mode, empty input also selects in-place. Any output pointing to the source file
 requires a separate overwrite confirmation (default No), including `--in-place`.
@@ -173,7 +173,7 @@ optional; available models are discovered from the Codex app server.
 
 #### OpenAI-compatible APIs
 
-The registered API providers are `openai`, `anthropic`, `gemini`, `grok`, and
+The registered API providers are `openai`, `anthropic`, `google`, `xai`, and
 `deepseek`. Each reads its API key from `--api-key-file` or the corresponding
 environment variable:
 
@@ -181,8 +181,8 @@ environment variable:
 | --------- | -------------------- |
 | OpenAI    | `OPENAI_API_KEY`     |
 | Anthropic | `ANTHROPIC_API_KEY`  |
-| Gemini    | `GEMINI_API_KEY`     |
-| Grok      | `GROK_API_KEY`       |
+| Google    | `GOOGLE_API_KEY`     |
+| xAI       | `XAI_API_KEY`        |
 | DeepSeek  | `DEEPSEEK_API_KEY`   |
 
 All providers discover their available models before selection: API providers use
@@ -365,7 +365,28 @@ physical layout documented by the corresponding stage report.
 
 ## Manifest Example
 
-The loader accepts JSON and JSONC comments. The current manifest envelope is:
+Manifests, analysis recipes, correlator descriptors and literature catalogs
+are read as YAML first, with JSON5 as a fallback regardless of filename.
+JSON5 supports `//` and `/* … */` comments and trailing commas.
+Plan sends the complete manifest to the model as compact YAML, using anchors
+and aliases for repeated settings and validation rules.
+
+Plan uses the output filename for editing and saving. For example,
+`--output pion.planned.yaml` writes YAML even when the input is JSON.
+Both `.yaml` and `.yml` select YAML. Other output filenames produce JSON.
+Saving rewrites the values and drops
+comments. YAML anchors can share settings between jobs, as in this fragment.
+Quote numeric keys such as `"0"` and date-like strings to keep them as text.
+
+```yaml
+jobs:
+  - id: ca_p0
+    pt2_windows: &windows [{tmin: 4, tmax: 12}]
+  - id: ca_p5
+    pt2_windows: *windows
+```
+
+The following example shows the full manifest structure in JSON.
 
 ```json
 {
@@ -421,7 +442,7 @@ Input values may be:
 - a numeric constant where the receiving contract permits one;
 - an ordered list where the receiving role permits multiple sources.
 
-For correlator inputs that use a descriptor JSON record, see
+For correlator inputs that use a descriptor record, see
 [Standard Correlator HDF5 Format](#standard-correlator-hdf5-format) for the
 input-file conventions.
 
@@ -452,7 +473,8 @@ in `resolved_manifest.json`.
 
 ## Standard Correlator HDF5 Format
 
-Correlator jobs select a record from a descriptor JSON:
+Correlator jobs select a record by ID. The `json` field holds the descriptor path
+for both YAML and JSON5.
 
 ```json
 {"json": "examples/pion_pdf_cg_correlators.json", "id": "p5_3pt"}
@@ -489,7 +511,7 @@ This complete example defines one two-point correlator:
 }
 ```
 
-`path` locates the HDF5 file relative to the descriptor JSON; `dataset` locates
+`path` locates the HDF5 file relative to the descriptor file; `dataset` locates
 the array inside it:
 
 ```text

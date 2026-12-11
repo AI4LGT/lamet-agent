@@ -162,7 +162,7 @@ def build_manifest(recipe, path, *, work_directory=None):
     from lamet_agent.manifest import load_manifest
 
     source, template, output, distances, pairs, momenta, count = read_settings(recipe, path)
-    native = json.loads(template.read_text(encoding="utf-8"))
+    native = load_manifest(template).document
     root = (work_directory or output) / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     root.mkdir(parents=True, exist_ok=False)
     doc = copy.deepcopy(native)

@@ -44,7 +44,7 @@ uv pip install -e ".[codex]"
 
 ### 其他提供商
 
-API 提供商（`openai`、`anthropic`、`gemini`、`grok`、`deepseek`，或自定义的兼容 OpenAI 的 HTTP(S) URL）需要执行 `python3 -m pip install -e .`（不使用 `[codex]` extra），并通过 `--api-key-file` 或相应提供商的环境变量提供密钥。详情参见[提供商和模型](#提供商和模型)。
+API 提供商（`openai`、`anthropic`、`google`、`xai`、`deepseek`，或自定义的兼容 OpenAI 的 HTTP(S) URL）需要执行 `python3 -m pip install -e .`（不使用 `[codex]` extra），并通过 `--api-key-file` 或相应提供商的环境变量提供密钥。详情参见[提供商和模型](#提供商和模型)。
 
 ```bash
 lamet-agent run examples/pion_pdf_cg_manifest.json \
@@ -81,7 +81,7 @@ lamet-agent {validate,plan,run} ...
 lamet-agent validate MANIFEST
 ```
 
-Validate 读取 JSON 或 JSONC，并且不与 LLM 通信。它检查 manifest envelope、stage contract、systematics 声明、job DAG、路径、关联函数 descriptor 和 kernel 参数。
+Validate 读取 JSON5 或 YAML manifest，并且不与 LLM 通信。它检查 manifest envelope、stage contract、systematics 声明、job DAG、路径、关联函数 descriptor 和 kernel 参数。
 
 ### 规划
 
@@ -104,7 +104,7 @@ Plan 通过与 LLM 进行交互式对话来补全不完整的 manifest。它会�
 - `--in-place`：在用户明确接受后覆盖源文件。
 
 `--output` 与 `--in-place` 互斥。规划后的输出必须与源 manifest 位于同一目录，以保持相对输入路径的含义不变。
-如果两者都未设置，Plan 会先询问输出文件名，并相对于源 manifest 所在目录解析。终端将该目录显示为相对于当前工作目录的固定前缀。只有文件名可以编辑，并预填为 `<manifest>.planned.json`；
+如果两者都未设置，Plan 会先询问输出文件名，并相对于源 manifest 所在目录解析。终端将该目录显示为相对于当前工作目录的固定前缀。只有文件名可以编辑，预填为 `<manifest>.planned.json`，YAML 输入则沿用源文件的 `.yaml` 或 `.yml` 后缀；
 可以修改，或按 Enter 接受。清空输入即原地保存；在纯文本模式下，空输入同样选择原地保存。任何指向源文件的输出都需要单独确认是否覆盖（默认为否），包括 `--in-place`。
 保存仍需要最终确认。
 
@@ -141,14 +141,14 @@ Run 在执行数值 stages 前先进行验证。如果验证失败，它会使�
 
 #### 兼容 OpenAI 的 API
 
-已注册的 API 提供商包括 `openai`、`anthropic`、`gemini`、`grok` 和 `deepseek`。每个提供商都从 `--api-key-file` 或相应环境变量中读取 API key：
+已注册的 API 提供商包括 `openai`、`anthropic`、`google`、`xai` 和 `deepseek`。每个提供商都从 `--api-key-file` 或相应环境变量中读取 API key：
 
 | 提供商    | 环境变量            |
 | --------- | ------------------- |
 | OpenAI    | `OPENAI_API_KEY`    |
 | Anthropic | `ANTHROPIC_API_KEY` |
-| Gemini    | `GEMINI_API_KEY`    |
-| Grok      | `GROK_API_KEY`      |
+| Google    | `GOOGLE_API_KEY`    |
+| xAI       | `XAI_API_KEY`       |
 | DeepSeek  | `DEEPSEEK_API_KEY`  |
 
 所有提供商都会在选择前发现可用模型：API 提供商使用 `/models`，Codex 使用 app-server 的 `model/list`，Claude Code 使用 SDK server 的初始化清单（包括别名和已解析的 model ID）。省略 `--model`，或提供一个不可用的 ID，即可在共用界面中按编号或名称选择模型。即使只有一个可用模型，也不会自动选定。库的调用方可以向 `create_backend` 传入 `select_model` 回调；如果没有该回调，缺失或不可用的模型会报错并列出可用选项。也可以直接把兼容 OpenAI 的 HTTP(S) base URL 作为提供商传入。
@@ -262,7 +262,21 @@ print(array.attrs)
 
 ## Manifest 示例
 
-loader 接受 JSON 和 JSONC 注释。当前 manifest envelope 为：
+Manifest、分析配方、关联函数 descriptor 和文献目录都优先按 YAML 读取，解析失败时回退到 JSON5，读取格式与文件后缀无关。JSON5 支持 `//` 行注释、`/* … */` 块注释和尾逗号。
+
+Plan 向模型发送完整的紧凑 YAML manifest，自动用锚点和别名压缩重复的配置和校验规则。
+
+Plan 按输出文件名选择编辑和保存格式。`.yaml` 和 `.yml` 输出 YAML，其他后缀输出 JSON。例如，即使输入为 JSON，指定 `--output pion.planned.yaml` 也会写出 YAML。保存时会重新排版并移除注释。YAML 中可以用锚点让多个 job 共享配置，如下方片段所示。数字键（如 `"0"`）和日期形式的字符串要加引号。
+
+```yaml
+jobs:
+  - id: ca_p0
+    pt2_windows: &windows [{tmin: 4, tmax: 12}]
+  - id: ca_p5
+    pt2_windows: *windows
+```
+
+下面用 JSON 展示 manifest 的整体结构。
 
 ```json
 {
@@ -314,7 +328,7 @@ loader 接受 JSON 和 JSONC 注释。当前 manifest envelope 为：
 - receiving contract 允许的数值常量；
 - receiving role 允许多个来源时使用的有序列表。
 
-对于使用 descriptor JSON record 的关联函数输入，请参阅[标准关联函数 HDF5 格式](#标准关联函数-hdf5-格式)中的输入文件约定。
+对于使用 descriptor 记录的关联函数输入，请参阅[标准关联函数 HDF5 格式](#标准关联函数-hdf5-格式)中的输入文件约定。
 
 关联函数拟合、自重整化拟合和外推拟合支持按参数名配置 gvar 字符串先验（如 `"priors": {"E0": "0.3(0.1)"}`）。缺项沿用原有默认值，多余项忽略。各模型的参数名、单位、重采样先验模式和完整两点拟合示例见[可配置拟合先验](docs/fit-priors.md)。
 
@@ -333,7 +347,7 @@ loader 接受 JSON 和 JSONC 注释。当前 manifest envelope 为：
 
 ## 标准关联函数 HDF5 格式
 
-关联函数 jobs 从 descriptor JSON 中选择一条记录：
+关联函数 jobs 按 ID 从 descriptor 中选择记录。YAML 和 JSON5 格式的 descriptor 都通过 `json` 字段指定路径。
 
 ```json
 {"json": "examples/pion_pdf_cg_correlators.json", "id": "p5_3pt"}
@@ -370,7 +384,7 @@ loader 接受 JSON 和 JSONC 注释。当前 manifest envelope 为：
 }
 ```
 
-`path` 给出相对于 descriptor JSON 的 HDF5 文件位置；`dataset` 给出其中 array 的位置：
+`path` 给出相对于 descriptor 文件的 HDF5 文件位置；`dataset` 给出其中 array 的位置：
 
 ```text
 pion_2pt.h5

@@ -1107,7 +1107,7 @@ class _AgentSession:
 
     def plan_manifest(
         self,
-        manifest_path: str | Path,
+        manifest_path: str | Path | Manifest,
         *,
         output_path: str | Path | None = None,
         in_place: bool = False,
@@ -1133,7 +1133,7 @@ class _AgentSession:
 
     def _plan_manifest(
         self,
-        manifest_path: str | Path,
+        manifest_path: str | Path | Manifest,
         *,
         output_path: str | Path | None = None,
         in_place: bool = False,
@@ -1142,13 +1142,13 @@ class _AgentSession:
         tui: Any | None = None,
     ) -> Path | None:
         """Repair and confirm one authored manifest through the shared agent loop."""
-        from .plan.state import PlanState
+        from .plan.state import PlanState, _plan_observation, _plan_yaml
         from .plan.tools import planning_controller_prompt, planning_tool_schemas, run_planning_tool
 
-        source = Path(manifest_path).expanduser().resolve()
         if output_path is not None and in_place:
             raise ValueError("output_path and in_place are mutually exclusive")
-        manifest = load_manifest(source)
+        manifest = manifest_path if isinstance(manifest_path, Manifest) else load_manifest(manifest_path)
+        source = manifest.path
         if in_place:
             target = source
         elif output_path is not None:
@@ -1183,7 +1183,7 @@ class _AgentSession:
 
         system_prompt = planning_controller_prompt()
         tool_schemas = planning_tool_schemas()
-        initial = json.dumps(
+        initial = _plan_yaml(
             {
                 "task": "Complete this authored manifest through conversation with the user.",
                 "manifest_path": str(source),
@@ -1191,9 +1191,7 @@ class _AgentSession:
                 "manifest": state.candidate,
                 "issue_count": len(state.issues),
                 "issues": state.packets,
-            },
-            separators=(",", ":"),
-            ensure_ascii=False,
+            }
         )
         messages = [Message("system", system_prompt), Message("user", initial)]
         if initial_revision is not None:
@@ -1239,7 +1237,7 @@ class _AgentSession:
                 )
             if name == "cancel_plan" and observation.get("cancelled"):
                 terminal["cancelled"] = True
-            return observation
+            return _plan_observation(observation)
 
         def handle_text(text: str) -> str:
             return tui.ask(text, state, placeholder="Answer the question or describe a change…")
