@@ -107,7 +107,7 @@ PARAM_RULES = (
     Recommends("gpd_decomposition", "he_definition", default="lorentz_invariant", physics="H/E combination convention from HE.py."),
     Value("gpd_decomposition.he_definition", Literal["lorentz_invariant", "standard"], physics="H/E combination convention."),
     Recommends("lsqfit", "qda_window", physics="An explicit independent source window is optional.", default=None),
-    Recommends("lsqfit", "decompose_gpd", physics="Optionally decompose aligned nucleon GPD projected matrix elements after the one-state NonBreit joint fit.", default=None),
+    Recommends("lsqfit", "decompose_gpd", physics="Optionally decompose aligned nucleon GPD projected matrix elements after the NonBreit joint fit.", default=None),
     Value("lsqfit.decompose_gpd", dict, physics="Q200 H/E options: nucleon_mass_lattice and optional flavors, i_phase_correction, amplitude_phase and he_definition."),
     Recommends("lsqfit", "qda_windows_by_z", physics="Optional static coordinate-specific source windows override qda_window for native TMD axial fits.", default={}),
     Recommends("lsqfit", "t_energy_source", physics="Energy convention used only to record the invariant momentum transfer for GPD and NonBreit outputs.", default="fit"),
@@ -191,8 +191,8 @@ INPUT_RULES = (
     Depends("correlators.correlator", "id", physics="Each selected record needs the ID used to select one correlator definition from that descriptor."),
     Value("correlators.correlator.json", str, physics="The path to a project correlator descriptor JSON document; it must be a string ending in .json.", validator=_json_path),
     Value("correlators.correlator.id", str, physics="Descriptor record identifier. Q200 accepts packed channels or separate current/flavor/direction records with a projection axis. Selected records share one resample_group.", validator=_nonempty_string),
-    Recommends("", "bootstrap_metadata", default=None, physics="Optional source of precomputed Q200 draw indices."),
-    Source("bootstrap_metadata", physics="Optional archive metadata for exact Q200 bootstrap draws.", allow_job=False),
+    Recommends("", "bootstrap_metadata", default=None, physics="Optional source of exact bootstrap draw indices and their ordered configuration IDs."),
+    Source("bootstrap_metadata", physics="Optional metadata for exact bootstrap draws.", allow_job=False),
 )
 # fmt: on
 # ruff: enable[E501]
@@ -243,14 +243,15 @@ def check_method_family(context: CheckContext) -> Issue | None:
         params = context.params
         pt3 = params.get("pt3_windows") or []
         pt2 = params.get("pt2_windows") or []
+        tseps = {int(tsep) for window in pt3 for tsep in window["tsep_ls"]}
         if (params.get("fitting_form") != "NonBreit" or scope.stages != (("2pt", "3pt_over_2pt"),)
-                or nstate != {"2pt": [1], "3pt_over_2pt": [1]} or params.get("model_average")
-                or params.get("component") != "both" or len(params.get("prior_width", [1.0])) != 1
-                or len(pt2) != 1 or len(pt3) != 1 or params.get("pt2_windows_by_state")
-                or len(pt3[0]["tsep_ls"]) != 1):
+                or set(nstate or {}) != {"2pt", "3pt_over_2pt"} or params.get("model_average")
+                or params.get("component") != "both" or not pt2 or not pt3 or params.get("pt2_windows_by_state")
+                or len(tseps) != 1 or any(len(window["tsep_ls"]) != 1 for window in pt3)):
             return Issue(
-                "decompose_gpd", "requires one authored NonBreit joint 2pt+3pt_over_2pt fit with both components",
-                "Supply one state per atom and one two-point window, separation and insertion window.",
+                "decompose_gpd", "requires same-tsep NonBreit joint 2pt+3pt_over_2pt candidates with both components",
+                "Supply candidate state counts, prior widths, two-point windows and insertion cuts "
+                "for one physical tsep.",
             )
     return None
 

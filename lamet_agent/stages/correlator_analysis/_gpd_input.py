@@ -69,16 +69,18 @@ def gpd_three_points(records, tsep, z_coords):
     return physics.flavor_combinations(np.stack(packed_channels, axis=1))
 
 
-def fit_projected_gpd(context, source, sink, template, values, z_coords, tsep, tau_cut):
-    """Fit each projected complex channel on the same aligned bootstrap replicas."""
+def fit_projected_gpd(
+    context, source, sink, template, values, z_coords, tsep, tau_cut, *, pt2_window, n_states, prior_width,
+    fit_samples,
+):
+    """Tune or fit each projected complex channel on aligned bootstrap replicas."""
     from ._inspection import _automatic_correlator_rescale
 
     params = context.params
-    pt2_window, = params["pt2_windows"]
     two = {"initial": source, "final": sink}
     scale = _automatic_correlator_rescale(two, [pt2_window])["correlator_rescale"]
     shape = values.shape
-    fitted = np.empty((*shape[:4], shape[-1]), dtype=complex)
+    fitted = np.empty((*shape[:4], shape[-1]), dtype=complex) if fit_samples else None
     diagnostics = []
     for channel, flavor, direction in np.ndindex(shape[1:4]):
         samples = values[:, channel, flavor, direction, None, :, :]
@@ -91,15 +93,21 @@ def fit_projected_gpd(context, source, sink, template, values, z_coords, tsep, t
         result, metrics = physics.fit_matrix_element_samples(
             {**two, "three": three}, fitting_form=params["fitting_form"], fit_scope=params["fit_scope"],
             components="both", tmin=pt2_window["tmin"], tmax=pt2_window["tmax"], tsep_values=[tsep],
-            tau_min=tau_cut, n_states={key: counts[0] for key, counts in params["nstate"].items()},
-            prior_width=params["prior_width"][0], correlator_rescale=scale, svdcut=params["svdcut"],
+            tau_min=tau_cut, n_states=n_states,
+            prior_width=prior_width, correlator_rescale=scale, svdcut=params["svdcut"],
             posterior_prior_error_scale=params["posterior_prior_error_scale"],
             sample_prior_mode=params["sample_prior_mode"], priors=params["priors"],
             sample_error_mode=context.manifest["metadata"]["sample_error_mode"],
-            workers=context.workers, _parallel=context._parallel,
+            workers=context.workers, fit_samples=fit_samples, _parallel=context._parallel,
         )
-        if result is None or not np.isfinite(result.values).all():
-            raise FitNumericalError(f"nonfinite Q200 NonBreit fit at projected channel {channel}")
-        fitted[:, channel, flavor, direction] = result.values
-        diagnostics.append({key: metrics[key] for key in ("min_Q", "max_chi2_dof")})
-    return fitted, diagnostics
+        if fit_samples:
+            if result is None or not np.isfinite(result.values).all():
+                raise FitNumericalError(f"nonfinite Q200 NonBreit fit at projected channel {channel}")
+            fitted[:, channel, flavor, direction] = result.values
+        diagnostics.append({
+            "min_Q": float(metrics["min_Q"]),
+            "max_chi2_dof": float(metrics["max_chi2_dof"]),
+            "n_data": min(int(fit["n_data"]) for fit in metrics["fits"]),
+            "n_params": max(int(fit["n_params"]) for fit in metrics["fits"]),
+        })
+    return (fitted if fit_samples else None), diagnostics

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+from itertools import product
 from typing import Any
 
 import gvar as gv
@@ -23,7 +24,7 @@ from lamet_agent.stages.correlator_analysis._lanczos import run as run_lanczos
 from lamet_agent.stages.correlator_analysis._lanczos_inspection import run as inspect_lanczos
 from lamet_agent.stages.correlator_analysis._publish import run as publish
 from lamet_agent.stages.correlator_analysis._selection import select_spectrum_candidate, select_tuned_candidate
-from lamet_agent.stages.correlator_analysis._scope import parse_fit_scope
+from lamet_agent.stages.correlator_analysis._scope import nstate_combinations, parse_fit_scope
 from lamet_agent.stages.correlator_analysis import physics
 from lamet_agent.stages.correlator_analysis.physics import fit_matrix_element_samples
 from lamet_agent.stages.correlator_analysis.ask import initial, revise
@@ -152,9 +153,26 @@ def run(context: ToolContext, session: LlmSession) -> None:
         if anchor_source[2] != anchor_sink[2] or anchor_sink[2] <= 0:
             raise ValueError("Q200 decomposition requires a positive-boost first case with xi=0")
         if joint_fit:
-            window, = context.params["pt3_windows"]
+            candidate_specs = list(product(
+                nstate_combinations(context.params["nstate"], context.params["fit_scope"]),
+                context.params["prior_width"],
+                context.params["pt2_windows"],
+                context.params["pt3_windows"],
+            ))
+            fit_candidates = [
+                {
+                    "id": f"gpd_{index + 1:03d}",
+                    "nstate": dict(nstate),
+                    "prior_width": float(prior_width),
+                    "pt2_window": dict(pt2_window),
+                    "pt3_window": dict(pt3_window),
+                    "metrics": [],
+                }
+                for index, (nstate, prior_width, pt2_window, pt3_window) in enumerate(candidate_specs)
+            ]
+            window = fit_candidates[0]["pt3_window"]
             tsep, = window["tsep_ls"]
-            tau_cut = window["tau_cut"]
+            tau_cut = int(window["tau_cut"])
         else:
             tau_cut, tsep = int(gpd_settings["tau_cut"]), int(gpd_settings["tsep"])
         lattice_spacing_fm = float(three[0].ensemble.a_s)
@@ -173,6 +191,8 @@ def run(context: ToolContext, session: LlmSession) -> None:
         )
         plateau_quality = []
         fit_metrics = []
+        projected_by_case = {}
+        coefficients_by_case = {}
         amplitude_ranks = []
         kinematic_cases = []
         for case in cases:
@@ -200,22 +220,23 @@ def run(context: ToolContext, session: LlmSession) -> None:
             raw_ratios = complex_3pt * factor[:, None, None, None, :, None]
             ratios = physics.apply_i_phase(raw_ratios, channel_axis=1) if phase_applied else raw_ratios
             if joint_fit:
-                unphased, metrics = fit_projected_gpd(
-                    context, source_2pt, sink_2pt, reference, complex_3pt, z_coords, tsep, tau_cut,
-                )
-                fit_metrics.extend(metrics)
-                projected = physics.apply_i_phase(unphased, channel_axis=1) if phase_applied else unphased
+                for candidate in fit_candidates:
+                    _, metrics = fit_projected_gpd(
+                        context, source_2pt, sink_2pt, reference, complex_3pt, z_coords, tsep,
+                        int(candidate["pt3_window"]["tau_cut"]), pt2_window=candidate["pt2_window"],
+                        n_states=candidate["nstate"], prior_width=candidate["prior_width"], fit_samples=False,
+                    )
+                    candidate["metrics"].extend(metrics)
             else:
                 unphased = physics.plateau_average(raw_ratios, tau, resample_mode)
                 projected = physics.plateau_average(ratios, tau, resample_mode) if phase_applied else unphased
-            unphased_channel_last = np.moveaxis(unphased, 1, -1)
-            window = np.take(ratios, tau, axis=-2).swapaxes(-2, -1).reshape(len(ratios), -1, len(tau))
-            if not np.isfinite(window).all():
-                raise ValueError(f"case {case} has nonfinite ratios in the selected plateau")
-            for part in (window.real, window.imag):
-                for component in part.transpose(1, 0, 2):
-                    plateau_quality.append(physics.constant_quality(component, resample_mode))
-            channel_last = np.moveaxis(projected, 1, -1)
+                projected_by_case[case] = (unphased, projected)
+                window = np.take(ratios, tau, axis=-2).swapaxes(-2, -1).reshape(len(ratios), -1, len(tau))
+                if not np.isfinite(window).all():
+                    raise ValueError(f"case {case} has nonfinite ratios in the selected plateau")
+                for part in (window.real, window.imag):
+                    for component in part.transpose(1, 0, 2):
+                        plateau_quality.append(physics.constant_quality(component, resample_mode))
             kin = physics.kinematics_gev(
                 source, sink[2], lattice_spacing_fm=lattice_spacing_fm,
                 spatial_extent=spatial_extent, nucleon_mass_lattice=float(gpd_settings["nucleon_mass_lattice"]),
@@ -231,8 +252,70 @@ def run(context: ToolContext, session: LlmSession) -> None:
                 names = ", ".join(name for name, valid in zip(("H", "E"), identifiable) if not valid)
                 raise ValueError(f"case {case} Pi={source} Pf={sink} cannot identify {names} (rank {rank})")
             amplitude_ranks.append(rank)
-            matrix_elements.append(physics.decompose(channel_last, coefficients))
-            unphased_matrix_elements.append(unphased_channel_last)
+            coefficients_by_case[case] = coefficients
+        if joint_fit:
+            selectable = []
+            for candidate in fit_candidates:
+                metrics = candidate["metrics"]
+                selectable.append({
+                    "id": candidate["id"],
+                    "nstate": candidate["nstate"],
+                    "prior_width": candidate["prior_width"],
+                    "pt2_window": candidate["pt2_window"],
+                    "pt3_window": candidate["pt3_window"],
+                    "feasible_at_all_tune_z": True,
+                    "numerical_failure": False,
+                    "min_Q": min(item["min_Q"] for item in metrics),
+                    "worst_chi2_dof": max(item["max_chi2_dof"] for item in metrics),
+                    "n_data": min(item["n_data"] for item in metrics),
+                    "n_params": max(item["n_params"] for item in metrics),
+                })
+            selected, fallback = select_tuned_candidate(selectable, q_min=float(context.params["q_min"]))
+            selected_candidate = next(item for item in fit_candidates if item["id"] == selected["id"])
+            tau_cut = int(selected_candidate["pt3_window"]["tau_cut"])
+            tau = physics.plateau_window(tsep, tau_cut)
+            for case in cases:
+                case_records = [item for item in three if int(item.attrs["gpd_case"]) == case]
+                reference = case_records[0]
+                source, sink = source_momenta[case], sink_momenta[case]
+                source_2pt, sink_2pt = gpd_two_points(two, case, source, sink)
+                complex_3pt = gpd_three_points(case_records, tsep, reference_z_coords)[:, :, flavor_indices]
+                factor = physics.ratio_factor(
+                    np.asarray(source_2pt.values).real, np.asarray(sink_2pt.values).real, tsep
+                )
+                ratios = complex_3pt * factor[:, None, None, None, :, None]
+                ratios = physics.apply_i_phase(ratios, channel_axis=1) if phase_applied else ratios
+                window = np.take(ratios, tau, axis=-2).swapaxes(-2, -1).reshape(len(ratios), -1, len(tau))
+                if not np.isfinite(window).all():
+                    raise ValueError(f"case {case} has nonfinite ratios in the selected plateau")
+                for part in (window.real, window.imag):
+                    for component in part.transpose(1, 0, 2):
+                        plateau_quality.append(physics.constant_quality(component, resample_mode))
+                unphased, metrics = fit_projected_gpd(
+                    context, source_2pt, sink_2pt, reference, complex_3pt, reference_z_coords, tsep, tau_cut,
+                    pt2_window=selected_candidate["pt2_window"], n_states=selected_candidate["nstate"],
+                    prior_width=selected_candidate["prior_width"], fit_samples=True,
+                )
+                fit_metrics.extend(metrics)
+                projected_by_case[case] = (
+                    unphased,
+                    physics.apply_i_phase(unphased, channel_axis=1) if phase_applied else unphased,
+                )
+            context.state["gpd_fit_selection"] = {
+                "candidate_count": len(selectable),
+                "selected_candidate_id": selected["id"],
+                "fallback_no_q_passing": fallback,
+                "parameters": {
+                    "nstate": selected["nstate"],
+                    "prior_width": selected["prior_width"],
+                    "pt2_window": selected["pt2_window"],
+                    "pt3_window": selected["pt3_window"],
+                },
+            }
+        for case in cases:
+            unphased, projected = projected_by_case[case]
+            unphased_matrix_elements.append(np.moveaxis(unphased, 1, -1))
+            matrix_elements.append(physics.decompose(np.moveaxis(projected, 1, -1), coefficients_by_case[case]))
         amps = np.stack(matrix_elements, axis=1)
         z_lattice = np.asarray(reference_z_coords, dtype=float)
         z0_index = int(np.flatnonzero(np.isclose(z_lattice, 0.0, rtol=0.0, atol=1e-12))[0])
@@ -345,7 +428,13 @@ def run(context: ToolContext, session: LlmSession) -> None:
                 summary_values[f"{gpd}_{flavor}_z0_im_mean"] = float(gv.mean(value_im))
                 summary_values[f"{gpd}_{flavor}_z0_im_sdev"] = float(gv.sdev(value_im))
         from lamet_agent.plotting import configure_plot, errorline, save_figure, series_color, start_plot
+        from lamet_agent.stages._reporting import kinematic_series_label
 
+        kinematic_label = kinematic_series_label(
+            output.attrs,
+            spacing_fm=getattr(output.ensemble, "a_s", None),
+            fallback=context.job_id,
+        )
         plot_artifacts = []
         for component, center in (("real", center_real), ("imag", center_imag)):
             start_plot()
@@ -356,7 +445,7 @@ def run(context: ToolContext, session: LlmSession) -> None:
                         output.coords["z"],
                         center[gpd_index, flavor_index],
                         color=series_color(series_index),
-                        label=f"{gpd}, {flavor}",
+                        label=f"{gpd}, {flavor}, {kinematic_label}",
                     )
                     series_index += 1
             configure_plot(
@@ -377,6 +466,10 @@ def run(context: ToolContext, session: LlmSession) -> None:
                 "joint_fit_min_Q": min(fit["min_Q"] for fit in fit_metrics),
                 "joint_fit_max_chi2_dof": max(fit["max_chi2_dof"] for fit in fit_metrics),
             })
+            summary_values["gpd_fit_candidate_count"] = context.state["gpd_fit_selection"]["candidate_count"]
+            summary_values["gpd_fit_selected_candidate_id"] = context.state["gpd_fit_selection"][
+                "selected_candidate_id"
+            ]
         context.finish(
             output,
             {
@@ -389,6 +482,7 @@ def run(context: ToolContext, session: LlmSession) -> None:
                     "tsep": tsep,
                     "tau_cut": tau_cut,
                     "plateau_tau": [int(tau[0]), int(tau[-1])],
+                    **({"fit_candidate": context.state["gpd_fit_selection"]} if joint_fit else {}),
                 },
                 "diagnostics": {
                     **summary_values,

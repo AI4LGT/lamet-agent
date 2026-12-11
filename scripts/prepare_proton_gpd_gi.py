@@ -86,12 +86,14 @@ def prepare(data, output, cases, archived_plan, *, plateau=False):
     ids = list(map(str, selection["configuration_ids"]))
     if len(ids) != 269 or len(set(ids)) != 269:
         raise ValueError("expected 269 distinct ordered Q200 configuration IDs")
+    bootstrap_indices = None
     if archived_plan:
         bootstrap = metadata["bootstrap_index"]
         if list(map(str, bootstrap["configuration_ids"])) != ids:
             raise ValueError("archived draws and selected records require the same configuration order")
-        indices = np.asarray(bootstrap["indices"])
-        if indices.shape != (100, 269) or indices.dtype.kind not in "iu" or np.any((indices < 0) | (indices >= 269)):
+        bootstrap_indices = np.asarray(bootstrap["indices"])
+        if (bootstrap_indices.shape != (100, 269) or bootstrap_indices.dtype.kind not in "iu"
+                or np.any((bootstrap_indices < 0) | (bootstrap_indices >= 269))):
             raise ValueError("archive metadata needs a valid 100 x 269 zero-based bootstrap matrix")
     selected = [
         record for case in cases for record in case_records(data, case, selection["cases"][f"case{case}"], ids)
@@ -118,7 +120,9 @@ def prepare(data, output, cases, archived_plan, *, plateau=False):
     ca_inputs["correlators"] = [{"json": descriptor.name, "id": row["id"]} for row in selected]
     manifest["stages"]["renormalization"]["jobs"][0]["inputs"]["z_factor"] = {"file": str(table)}
     if archived_plan:
-        ca_inputs["bootstrap_metadata"] = {"file": str(metadata_path)}
+        bootstrap_path = output / "bootstrap_draws.json"
+        write_json(bootstrap_path, {"configuration_ids": ids, "indices": bootstrap_indices.tolist()})
+        ca_inputs["bootstrap_metadata"] = {"file": str(bootstrap_path.resolve())}
     path = output / "proton_gpd_gi_manifest.json"
     write_json(path, manifest)
     return path

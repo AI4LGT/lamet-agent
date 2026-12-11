@@ -229,6 +229,97 @@ def test_opt_in_gpd_workflow_publishes_physical_z_and_shared_samples(tmp_path, m
     assert summary["diagnostics"]["case_consistency_computed"] is True
     assert (tmp_path / "output.nc").is_file()
 
+    context.params.update({
+        "analysis_method": "lsqfit",
+        "fitting_form": "NonBreit",
+        "fit_scope": ["2pt+3pt_over_2pt"],
+        "nstate": {"2pt": [1], "3pt_over_2pt": [1]},
+        "prior_width": [1.0],
+        "pt2_windows": [{"tmin": 0, "tmax": 8}],
+        "pt3_windows": [{"tsep_ls": [tsep], "tau_cut": 2}],
+        "svdcut": 1e-12,
+        "posterior_prior_error_scale": 10.0,
+        "sample_prior_mode": "center_posterior",
+        "priors": {},
+        "q_min": 0.9,
+        "model_average": False,
+        "component": "both",
+        "pt2_windows_by_state": [],
+        "decompose_gpd": {
+            "nucleon_mass_lattice": 0.5,
+            "flavors": ["u-d"],
+            "i_phase_correction": True,
+            "amplitude_phase": True,
+            "he_definition": "lorentz_invariant",
+        },
+    })
+
+    import lamet_agent.plotting as plotting
+
+    fit_calls = []
+    plot_labels = []
+    original_errorline = plotting.errorline
+
+    def capture_errorline(*args, **kwargs):
+        plot_labels.append(kwargs.get("label"))
+        return original_errorline(*args, **kwargs)
+
+    monkeypatch.setattr(plotting, "errorline", capture_errorline)
+
+    def fake_fit(_context, _source, _sink, _template, values, _z_coords, _tsep, tau_cut, *,
+                 pt2_window, n_states, prior_width, fit_samples):
+        fit_calls.append((fit_samples, n_states, prior_width, pt2_window, tau_cut))
+        fitted = np.full((*values.shape[:4], values.shape[-1]), prior_width + pt2_window["tmin"] + tau_cut,
+                         dtype=complex)
+        score = 0.99 if prior_width == 1.0 and pt2_window["tmin"] == 0 and tau_cut == 2 else 0.1
+        result = fitted if fit_samples else None
+        return result, [{"min_Q": score, "max_chi2_dof": 1.0, "n_data": 100, "n_params": 8}]
+
+    monkeypatch.setattr(workflow, "fit_projected_gpd", fake_fit)
+    workflow.run(context, session=None)
+    single_fit, _ = context.finished
+    assert context.state["gpd_fit_selection"]["candidate_count"] == 1
+    assert [call[0] for call in fit_calls].count(False) == 8
+    assert [call[0] for call in fit_calls].count(True) == 8
+    assert any(
+        isinstance(label, str) and label.startswith("H, u-d, $Q^2=") and "$\\xi=" in label and "$a=" in label
+        for label in plot_labels
+    )
+    assert any(
+        isinstance(label, str) and label.startswith("E, u-d, $Q^2=") and "$\\xi=" in label and "$a=" in label
+        for label in plot_labels
+    )
+    single_fit_values = np.asarray(single_fit.values).copy()
+
+    fit_calls.clear()
+    context.finished = None
+    context.params["nstate"] = {"2pt": [1, 2], "3pt_over_2pt": [1]}
+    context.params["prior_width"] = [0.5, 1.0]
+    context.params["pt2_windows"] = [{"tmin": 0, "tmax": 8}, {"tmin": 1, "tmax": 8}]
+    context.params["pt3_windows"] = [
+        {"tsep_ls": [tsep], "tau_cut": 1}, {"tsep_ls": [tsep], "tau_cut": 2},
+    ]
+    workflow.run(context, session=None)
+    multiple_fit, multiple_summary = context.finished
+    assert context.state["gpd_fit_selection"]["candidate_count"] == 16
+    assert [call[0] for call in fit_calls].count(False) == 16 * 8
+    replica_calls = [call for call in fit_calls if call[0]]
+    assert len(replica_calls) == 8
+    assert all(
+        (call[1], call[2], call[3], call[4]) == (
+            {"2pt": 1, "3pt_over_2pt": 1}, 1.0, {"tmin": 0, "tmax": 8}, 2,
+        )
+        for call in replica_calls
+    )
+    assert context.state["gpd_fit_selection"]["parameters"] == {
+        "nstate": {"2pt": 1, "3pt_over_2pt": 1},
+        "prior_width": 1.0,
+        "pt2_window": {"tmin": 0, "tmax": 8},
+        "pt3_window": {"tsep_ls": [tsep], "tau_cut": 2},
+    }
+    np.testing.assert_allclose(multiple_fit.values, single_fit_values)
+    assert multiple_summary["decisions"]["tsep"] == tsep
+
 
 def test_q200_identifiability_and_singular_constant_diagnostic():
     settings = dict(spatial_extent=32, nucleon_mass_lattice=0.5)
@@ -241,6 +332,39 @@ def test_q200_identifiability_and_singular_constant_diagnostic():
     constant = np.broadcast_to(common, (64, 7))
     assert physics.constant_quality(constant, "bootstrap") == (None, 0, False)
     assert physics.constant_quality(constant + np.arange(7) * 0.1, "bootstrap") == (None, 0, True)
+
+
+def test_gpd_fit_contract_allows_same_tsep_candidates_and_rejects_other_scopes():
+    from copy import deepcopy
+    from types import SimpleNamespace
+
+    from lamet_agent.stages.correlator_analysis.contract import check_method_family
+
+    params = {
+        "analysis_method": "lsqfit",
+        "fit_scope": ["2pt+3pt_over_2pt"],
+        "nstate": {"2pt": [1, 2], "3pt_over_2pt": [1]},
+        "decompose_gpd": {"nucleon_mass_lattice": 0.5},
+        "fitting_form": "NonBreit",
+        "model_average": False,
+        "component": "both",
+        "prior_width": [0.5, 1.0],
+        "pt2_windows": [{"tmin": 2, "tmax": 12}, {"tmin": 3, "tmax": 12}],
+        "pt3_windows": [
+            {"tsep_ls": [10], "tau_cut": 2}, {"tsep_ls": [10], "tau_cut": 3},
+        ],
+        "pt2_windows_by_state": [],
+    }
+    assert check_method_family(SimpleNamespace(params=params)) is None
+
+    multiple_tseps = deepcopy(params)
+    multiple_tseps["pt3_windows"][1]["tsep_ls"] = [11]
+    assert check_method_family(SimpleNamespace(params=multiple_tseps)).path == "decompose_gpd"
+
+    self_ratio = deepcopy(params)
+    self_ratio["fit_scope"] = ["2pt+3pt_over_3pt"]
+    self_ratio["nstate"] = {"2pt": [1], "3pt_over_3pt": [1]}
+    assert check_method_family(SimpleNamespace(params=self_ratio)).path == "decompose_gpd"
 
 
 def test_explicit_bootstrap_hash_records_the_draws():

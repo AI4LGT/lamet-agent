@@ -50,8 +50,11 @@ def review_backend(output, document):
     return SimpleNamespace(identity="synthetic-review", complete=complete), calls, bg_requests
 
 
-@pytest.mark.parametrize("archived_plan,joint_fit", [(False, False), (True, False), (False, True)])
-def test_q200_cli(tmp_path, monkeypatch, archived_plan, joint_fit):
+@pytest.mark.parametrize(
+    "archived_plan,joint_fit,legacy_bootstrap_metadata",
+    [(False, False, False), (True, False, False), (True, False, True), (False, True, False)],
+)
+def test_q200_cli(tmp_path, monkeypatch, archived_plan, joint_fit, legacy_bootstrap_metadata):
     repo = Path(__file__).resolve().parents[2]
     module = runpy.run_path(str(repo / "scripts" / "prepare_proton_gpd_gi.py"))
     data_root = tmp_path / "data_proton_gpd_gi"
@@ -115,6 +118,10 @@ def test_q200_cli(tmp_path, monkeypatch, archived_plan, joint_fit):
     )
     output = tmp_path / "run"
     manifest = module["prepare"](data_root, output, [1], archived_plan=archived_plan, plateau=not joint_fit)
+    if archived_plan:
+        draws = json.loads((output / "bootstrap_draws.json").read_text())
+        assert draws["configuration_ids"] == ids
+        assert np.array_equal(np.asarray(draws["indices"]), indices)
     descriptor = output / "proton_gpd_gi_correlators.json"
     document = json.loads(descriptor.read_text())
     for record in document["correlators"]:
@@ -146,6 +153,10 @@ def test_q200_cli(tmp_path, monkeypatch, archived_plan, joint_fit):
         tail_match.update(id="q200_match_tail", inputs={"quasi": "q200_tail"})
         matching_jobs.append(tail_match)
         backend, review_calls, bg_requests = review_backend(output, document)
+    if legacy_bootstrap_metadata:
+        document["stages"]["correlator_analysis"]["jobs"][0]["inputs"]["bootstrap_metadata"] = {
+            "file": str(correlators / "metadata.json")
+        }
     manifest.write_text(json.dumps(document))
     assert cli.main(["validate", str(manifest)]) == 0
     options = ["--provider", "synthetic"] if agent_review else ["--offline"]

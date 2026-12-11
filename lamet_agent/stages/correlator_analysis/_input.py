@@ -875,18 +875,12 @@ def ensure_correlators(
     bootstrap_indices = None
     archive_path = context.inputs.get("bootstrap_metadata")
     if archive_path is not None:
-        if decomposition_settings(context.params) is None:
-            raise ValueError("bootstrap_metadata is supported by Q200 correlator analysis")
         archive = json.loads(Path(archive_path).read_text(encoding="utf-8"))
-        archive_ids = list(map(str, archive["selections"]["Q200"]["configuration_ids"]))
-        draw_plan = archive["bootstrap_index"]
-        if (len(archive_ids) != 269 or len(set(archive_ids)) != 269
-                or archive_ids != list(map(str, draw_plan["configuration_ids"]))
-                or archive_ids != context.state.get("correlator_configuration_ids")):
-            raise ValueError("retained ordered configuration IDs must equal the 269 archived Q200 IDs")
+        draw_plan = archive.get("bootstrap_index", archive)
+        archive_ids = list(map(str, draw_plan["configuration_ids"]))
+        if archive_ids != context.state.get("correlator_configuration_ids"):
+            raise ValueError("bootstrap draw IDs must match the retained ordered correlator configuration IDs")
         bootstrap_indices = np.asarray(draw_plan["indices"])
-        if bootstrap_indices.shape != (100, 269):
-            raise ValueError("archive must supply the actual 100 x 269 Q200 bootstrap index matrix")
     resampled = resample_correlators(
         {
             "correlators": raw,
