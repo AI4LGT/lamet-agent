@@ -1,16 +1,21 @@
-"""JSON5 manifest loading, contract evaluation, and ordered job views."""
+"""JSON5 and YAML manifest I/O, contract evaluation, and ordered job views."""
 
 from __future__ import annotations
 
 import copy
 import importlib.util
+import json
 import re
 from dataclasses import dataclass, field
+from io import StringIO
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Literal, Mapping, Sequence
 
 import json5
+from ruamel.yaml import YAML, YAMLError
+from ruamel.yaml.constructor import SafeConstructor
+from ruamel.yaml.nodes import ScalarNode
 
 from .contract import (
     CheckContext,
@@ -289,14 +294,99 @@ def _check_manifest_relations(context: CheckContext) -> list[Issue]:
 _BASE_CHECKS = (_check_manifest_relations,)
 
 
+def _is_yaml(path: Path) -> bool:
+    return path.suffix.lower() in {".yaml", ".yml"}
+
+
+def _check_yaml_value(value: Any, ancestors: tuple[int, ...] = ()) -> None:
+    """Keep YAML values compatible with JSON Pointer, patches and LLM messages."""
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return
+    if id(value) in ancestors:
+        raise ValueError("recursive YAML aliases are unsupported")
+    if isinstance(value, dict):
+        if not all(isinstance(key, str) for key in value):
+            raise ValueError("YAML mapping keys must be strings; quote numeric keys")
+        children = value.values()
+    elif isinstance(value, list):
+        children = value
+    else:
+        raise ValueError(f"unsupported YAML value of type {type(value).__name__}; quote it to use a string")
+    for child in children:
+        _check_yaml_value(child, (*ancestors, id(value)))
+
+
+class _ConfigConstructor(SafeConstructor):
+    """Detect JSON5 syntax that YAML would silently consume as unquoted text."""
+
+    ambiguous = False
+
+    def construct_scalar(self, node: ScalarNode) -> str:
+        value = super().construct_scalar(node)
+        # For example, YAML reads {workers:12} as a null-valued key named "workers:12".
+        if node.style is None and (
+            ":" in value or "//" in value or "/*" in value or value.lstrip("+-") in {"NaN", "Infinity"}
+        ):
+            self.ambiguous = True
+        return value
+
+
+def _read_config(path: Path) -> Any:
+    """Read YAML first, including in existing JSON-named resource files."""
+    text = path.read_text(encoding="utf-8-sig")
+    yaml = YAML(typ="safe", pure=True)
+    yaml.Constructor = _ConfigConstructor
+    try:
+        document = yaml.load(text)
+        _check_yaml_value(document)
+    except (YAMLError, ValueError, RecursionError) as yaml_error:
+        try:
+            return json5.loads(text)
+        except ValueError as json_error:
+            raise ValueError(
+                f"Invalid configuration in {path}. YAML: {yaml_error}\nJSON5: {json_error}"
+            ) from json_error
+
+    if yaml.constructor.ambiguous and text.lstrip().startswith(("{", "[", "/")):
+        try:
+            return json5.loads(text)
+        except ValueError:
+            pass
+    return document
+
+
+def _dump_manifest(document: dict[str, Any], path: Path) -> str:
+    """Use the destination format for both Plan saves and external editing."""
+    if not _is_yaml(path):
+        return json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+    return _dump_yaml(document)
+
+
+def _dump_yaml(document: Any, *, compact: bool = False) -> str:
+    # The round-trip emitter supports explicit anchors on repeated string values.
+    yaml = YAML(typ="rt" if compact else "safe", pure=True)
+    yaml.default_flow_style = compact
+    yaml.sort_base_mapping_type_on_output = False
+    yaml.allow_unicode = True
+    if compact:
+        # In a list, an anchor before an unbraced pair would bind to its key.
+        yaml.brace_single_entry_mapping_in_flow_sequence = True
+        yaml.width = 240
+    else:
+        yaml.indent(mapping=2, sequence=4, offset=2)
+    output = StringIO()
+    yaml.dump(document, output)
+    return output.getvalue()
+
+
 def load_manifest(path: str | Path) -> Manifest:
-    """Parse one JSON5 manifest and retain its resolved source path."""
+    """Parse one JSON5 or YAML manifest and retain its resolved source path."""
     manifest_path = Path(path).expanduser().resolve()
     if not manifest_path.is_file():
         raise ValueError(f"Manifest does not exist: {path}")
-    document = json5.loads(manifest_path.read_text(encoding="utf-8"))
+    document = _read_config(manifest_path)
     if not isinstance(document, dict):
-        raise ValueError("Manifest root must be a JSON object")
+        raise ValueError("Manifest root must be an object")
     return Manifest(manifest_path, document)
 
 

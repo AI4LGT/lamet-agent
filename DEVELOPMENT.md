@@ -124,7 +124,9 @@ agent framework.
 
 ## Manifest and contract lifecycle
 
-`load_manifest()` parses JSON5 and retains the absolute source path.
+`load_manifest()` tries YAML first and falls back to JSON5 regardless of filename.
+It retains the absolute source path. Plan saves YAML for `.yaml` and `.yml` paths
+and JSON otherwise. The in-memory document uses string keys and JSON-compatible values.
 Relative `metadata.root_directory` values are resolved from that path;
 root-relative file inputs and `artifacts_directory` are then resolved from the
 resulting root directory.
@@ -569,6 +571,12 @@ Issue packets include the failing path, current and parent values, physical
 explanation, allowed children, and all related descendant rules. This lets the
 model ask coherent questions without placing field-specific policy in the Plan
 controller prompt.
+
+Plan serializes the complete candidate and validator evidence as compact YAML
+for the initial message. Equal collections share anchors within one message.
+Each Issue retains its path and values, with shared guidance under `details`.
+Tool responses keep their JSON envelope and place nested configuration data in
+`data_yaml`. These aliases apply only to the serialized view.
 
 Manifest mutation uses the `add`, `replace`, and `remove` subset of JSON Patch.
 Patches are restricted to `/metadata`, `/stages`, and `/systematics`, applied to

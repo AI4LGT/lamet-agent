@@ -153,9 +153,9 @@ PARAM_RULES = (
 )
 
 INPUT_RULES = (
-    Depends("", "correlators", physics="Correlator analysis needs an explicit selection of descriptor records because one descriptor JSON can contain many correlators."),
+    Depends("", "correlators", physics="Correlator analysis needs an explicit selection of descriptor records because one descriptor can contain many correlators."),
     List("correlators", "correlator", physics="A list is needed to preserve the ordered set of correlator records used by one job.", validator=lambda value: _nonempty(value) and _unique_record_ids(value)),
-    Depends("correlators.correlator", "json", physics="Each selected record needs the descriptor JSON that contains its data definition."),
+    Depends("correlators.correlator", "json", physics="Each selected record needs the descriptor file that contains its data definition."),
     Depends("correlators.correlator", "id", physics="Each selected record needs the ID used to select one correlator definition from that descriptor."),
     Value("correlators.correlator.json", str, physics="Path to a correlator descriptor.", validator=_nonempty_string),
     Value("correlators.correlator.id", str, physics="The identifier of one correlator record in the descriptor; it must be a nonempty string.", validator=_nonempty_string),

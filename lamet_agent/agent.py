@@ -1142,7 +1142,7 @@ class _AgentSession:
         tui: Any | None = None,
     ) -> Path | None:
         """Repair and confirm one authored manifest through the shared agent loop."""
-        from .plan.state import PlanState
+        from .plan.state import PlanState, _plan_observation, _plan_yaml
         from .plan.tools import planning_controller_prompt, planning_tool_schemas, run_planning_tool
 
         if output_path is not None and in_place:
@@ -1183,7 +1183,7 @@ class _AgentSession:
 
         system_prompt = planning_controller_prompt()
         tool_schemas = planning_tool_schemas()
-        initial = json.dumps(
+        initial = _plan_yaml(
             {
                 "task": "Complete this authored manifest through conversation with the user.",
                 "manifest_path": str(source),
@@ -1191,9 +1191,7 @@ class _AgentSession:
                 "manifest": state.candidate,
                 "issue_count": len(state.issues),
                 "issues": state.packets,
-            },
-            separators=(",", ":"),
-            ensure_ascii=False,
+            }
         )
         messages = [Message("system", system_prompt), Message("user", initial)]
         if initial_revision is not None:
@@ -1239,7 +1237,7 @@ class _AgentSession:
                 )
             if name == "cancel_plan" and observation.get("cancelled"):
                 terminal["cancelled"] = True
-            return observation
+            return _plan_observation(observation)
 
         def handle_text(text: str) -> str:
             return tui.ask(text, state, placeholder="Answer the question or describe a change…")

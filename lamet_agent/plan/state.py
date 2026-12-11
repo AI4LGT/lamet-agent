@@ -18,8 +18,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Mapping, Sequence, get_args, get_origin
 
+from ruamel.yaml.scalarstring import PlainScalarString
+
 from ..contract import Depends, Issue, List, Provides, Recommends, Source, Suggests, Value
-from ..manifest import Manifest, _BASE_RULES, _load_stage_contract
+from ..manifest import Manifest, _BASE_RULES, _dump_manifest, _dump_yaml, _load_stage_contract
 
 _ALLOWED_PATCH_ROOTS = {"metadata", "stages", "systematics"}
 _MISSING = object()
@@ -89,11 +91,12 @@ def _patch_parent(document: Any, path: str) -> tuple[Any, str]:
         if isinstance(current, list):
             if not part.isdigit() or int(part) >= len(current):
                 raise ValueError(f"patch parent does not exist: {path}")
-            current = current[int(part)]
-        elif isinstance(current, dict) and part in current:
-            current = current[part]
-        else:
+            part = int(part)
+        elif not isinstance(current, dict) or part not in current:
             raise ValueError(f"patch parent does not exist: {path}")
+        # Detach each container on the edited path from other YAML aliases.
+        current[part] = copy.copy(current[part])
+        current = current[part]
     return current, parts[-1]
 
 
@@ -275,6 +278,56 @@ def issue_packet(document: Mapping[str, Any], issue: Issue) -> dict[str, Any]:
     }
 
 
+def _plan_yaml(payload: dict[str, Any]) -> str:
+    """Share equal subtrees only in the copy serialized for this message."""
+    shared: dict[str, Any] = {}
+
+    def intern(value: Any) -> Any:
+        if not isinstance(value, (dict, list, str)):
+            return value
+        # Preserve key order and distinguish e.g. true, 1 and 1.0. For tiny
+        # collections an anchor and its alias cost more than repeating the value.
+        key = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        if len(key) < 16:
+            return value
+        if key not in shared:
+            if isinstance(value, dict):
+                shared[key] = {name: intern(child) for name, child in value.items()}
+            elif isinstance(value, list):
+                shared[key] = [intern(child) for child in value]
+            else:
+                # Only repeated string values need a scalar anchor. Keys stay literal.
+                text = PlainScalarString(value)
+                text.yaml_set_anchor(f"s{len(shared)}")
+                shared[key] = text
+        return shared[key]
+
+    if "issues" in payload:
+        # Separate per-job evidence from shared guidance so recurring issues
+        # can use one YAML anchor without merging paths or changing their order.
+        issues = []
+        for packet in payload["issues"]:
+            details = dict(packet["issue"])
+            path = details.pop("path")
+            for name in ("contract_anchor", "allowed_children", "related_rules"):
+                details[name] = packet[name]
+            issues.append({"path": path, "details": details, "current": packet["current"], "parent": packet["parent"]})
+        payload = {**payload, "issues": issues}
+    return _dump_yaml(intern(payload), compact=True)
+
+
+def _plan_observation(observation: dict[str, Any]) -> dict[str, Any]:
+    """Keep tool status in the JSON envelope and put configuration data in one YAML document."""
+    result = observation.copy()
+    data = {}
+    for key in ("value", "current", "related_rules", "edits", "issues"):
+        if isinstance(result.get(key), (dict, list)):
+            data[key] = result.pop(key)
+    if data:
+        result["data_yaml"] = _plan_yaml(data)
+    return result
+
+
 def validate_authored_candidate(path: Path, document: Mapping[str, Any]) -> list[Issue]:
     """Validate a deep copy so successful normalization never mutates the draft."""
     return Manifest(path, copy.deepcopy(dict(document))).validate()
@@ -384,7 +437,7 @@ class PlanState:
 
     def save(self) -> Path:
         self.output_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(self.candidate, indent=2, ensure_ascii=False) + "\n"
+        payload = _dump_manifest(self.candidate, self.output_path)
         descriptor, temporary = tempfile.mkstemp(prefix=f".{self.output_path.name}.", dir=self.output_path.parent)
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:

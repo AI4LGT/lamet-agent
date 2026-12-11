@@ -1,6 +1,6 @@
 """Run the LaMET Agent CLI.
 
-Purpose: validate, plan, or execute one JSON5 manifest.
+Purpose: validate, plan, or execute one JSON5 or YAML manifest.
 Inputs: a manifest path plus command-specific output/provider options.
 Outputs: deterministic issue text, a completed manifest, or a JSON run summary.
 Example: ``python -m lamet_agent validate examples/pion_pdf_gi_manifest.json``.
@@ -33,7 +33,7 @@ def _render_issues(issues: Sequence[Issue]) -> str:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="lamet-agent")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    validate = subparsers.add_parser("validate", help="validate one JSON5 manifest")
+    validate = subparsers.add_parser("validate", help="validate one JSON5 or YAML manifest")
     validate.add_argument("manifest", type=Path)
     plan = subparsers.add_parser("plan", help="complete an incomplete manifest through an interactive LLM TUI")
     plan.add_argument("manifest", type=Path)

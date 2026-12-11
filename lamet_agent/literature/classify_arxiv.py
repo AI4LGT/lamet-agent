@@ -19,6 +19,7 @@ import re
 from bs4 import BeautifulSoup
 import requests
 
+from lamet_agent.manifest import _read_config
 from lamet_agent.ui import log
 
 
@@ -376,7 +377,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-chars", type=int, default=80_000)
     args = parser.parse_args(argv)
 
-    inspire_records = json.loads(args.input.read_text(encoding="utf-8"))
+    inspire_records = _read_config(args.input)
     papers = []
     seen = set()
     for record in inspire_records:
@@ -404,7 +405,7 @@ def main(argv: list[str] | None = None) -> int:
 
     classified = {}
     if args.output.exists():
-        existing = json.loads(args.output.read_text(encoding="utf-8"))
+        existing = _read_config(args.output)
         if existing.get("schema_version") == SCHEMA_VERSION:
             classified = {paper["arxiv_id"]: paper for paper in existing.get("papers", [])}
         elif not args.force:

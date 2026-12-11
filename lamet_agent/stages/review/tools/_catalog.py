@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
-import json5
+from lamet_agent.manifest import _read_config
 
 
 def catalog_path(context) -> Path:
@@ -22,16 +21,14 @@ def catalog_path(context) -> Path:
 
 def load_catalog(context) -> list[dict[str, Any]]:
     path = catalog_path(context)
+    records = _read_config(path)["papers"]
     inspire = {}
     if context.params["catalog"] == "builtin":
-        records = json.loads(path.read_text(encoding="utf-8"))["papers"]
-        for entry in json.loads((path.parent / "inspirehep.json").read_text(encoding="utf-8")):
+        for entry in _read_config(path.parent / "inspirehep.json"):
             metadata = entry.get("metadata", {})
             for eprint in metadata.get("arxiv_eprints", []):
                 if eprint.get("value"):
                     inspire[eprint["value"]] = metadata
-    else:
-        records = json5.loads(path.read_text(encoding="utf-8"))["papers"]
 
     normalized = []
     for record in records:

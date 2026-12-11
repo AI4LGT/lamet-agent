@@ -14,16 +14,16 @@ import re
 from pathlib import Path
 from typing import Any
 
-import json5
 import numpy as np
 
 from lamet_agent.data import EnsembleData, EnsembleInfo
+from lamet_agent.manifest import _read_config
 
 
 def _read_descriptor_records(path: Path) -> dict[str, dict[str, Any]]:
     if not path.is_file():
         raise ValueError(f"expected an existing correlator descriptor file: {path}")
-    document = json5.loads(path.read_text(encoding="utf-8"))
+    document = _read_config(path)
     if not isinstance(document, dict) or set(document) != {"correlators"}:
         raise ValueError("project correlator descriptor requires exactly one correlators list")
     records = document["correlators"]
