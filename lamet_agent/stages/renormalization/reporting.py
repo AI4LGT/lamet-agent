@@ -158,7 +158,7 @@ def _method_text(records: tuple[StageReportRecord, ...]) -> list[str]:
         elif strategy == "self_renormalization":
             title = f"Self-renormalization ({scheme_label} prescription)"
             formula = _SELF_HYBRID if scheme == "hybrid" else _SELF_MSBAR if scheme == "msbar" else _SELF_RATIO
-        elif strategy == "external_denominator" and scheme == "ri_mom":
+        elif strategy in {"external_factor", "external_denominator"} and scheme == "ri_mom":
             title = "RI/MOM renormalization with an external Z(z) table"
             conjugates = {
                 bool(record.params.get("conjugate", True))

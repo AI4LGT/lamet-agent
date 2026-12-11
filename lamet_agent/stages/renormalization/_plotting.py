@@ -194,7 +194,7 @@ def render_result(
             for dim, coordinate in zip(component_dims, coordinate_values):
                 component = component.at(dim, coordinate)
                 labels.append(f"{dim}={coordinate}")
-            component_label = f"{base_label}, {', '.join(labels)}"
+            component_label = ", ".join(labels)
             if np.iscomplexobj(component.values):
                 errorline(
                     component.coords["z"], component.real.average(mode),
@@ -227,7 +227,15 @@ def render_result(
         ylabel = RENORMALIZED_MATRIX_ELEMENT_LABELS["real"]
         legend = True
     hline(0.0, color="0.3", linestyle="dashed")
-    configure_plot(xlabel=Z_FM_LABEL, ylabel=ylabel, legend=legend)
+    configure_plot(
+        xlabel=Z_FM_LABEL,
+        ylabel=ylabel,
+        legend=legend,
+        legend_below=data.attrs.get("renormalization_scheme") == "ri_mom" and bool(component_dims),
+        title=base_label
+        if data.attrs.get("renormalization_scheme") == "ri_mom" and component_dims
+        else None,
+    )
     save_figure(*_output_paths(directory, stem, formats))
     return stem, "Renormalized matrix element"
 

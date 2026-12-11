@@ -122,8 +122,8 @@ PARAM_RULES = (
     Value("wilson_loop.fit.settings", dict, physics="Wilson fit settings are validated together with their geometry."),
 
     Depends("", "strategy", physics="Renormalization factors are either supplied through an external denominator or extracted by fitting reference matrix elements in the self-renormalization workflow."),
-    Value("strategy", Literal["external_denominator", "self_renormalization", "single_spacing_self_renormalization", "tmd_ratio", "wilson_loop", "tmd_zo"], physics="Selects external factors, multi-spacing or single-spacing self-renormalization, TMD ratios, Wilson-loop or residual GI TMD Z_O extraction."),
-    Provides("", "external_denominator", "strategy", physics="External-denominator jobs apply a renormalization factor determined outside this workflow to the target matrix element."),
+    Value("strategy", Literal["external_factor", "self_renormalization", "single_spacing_self_renormalization", "tmd_ratio", "wilson_loop", "tmd_zo"], physics="Selects external factors, multi-spacing or single-spacing self-renormalization, TMD ratios, Wilson-loop or residual GI TMD Z_O extraction."),
+    Provides("", "external_factor", "strategy", physics="External-denominator jobs apply a renormalization factor determined outside this workflow to the target matrix element."),
     Provides("", "self_renormalization", "strategy", physics="Self-renormalization jobs extract a reusable factor from reference matrix elements and apply it to target matrix elements."),
     Provides("", "tmd_ratio", "strategy", physics="TMD ratios retain the common local-current and zero-momentum reference uncertainties."),
     Depends("tmd_ratio", "operation", physics="normalize_wf divides a wavefunction by its local matrix element; reference forms the zero-momentum transverse reference; apply divides by that reference."),
@@ -136,32 +136,32 @@ PARAM_RULES = (
     Value("tmd_ratio.scheme", Literal["ratio"], physics="TMD reference normalization uses the ratio scheme."),
     Depends("", "normalization", physics="Selects whether matrix-element inputs are normalized at the origin z=0 before the renormalization prescription is applied."),
     Value("normalization", bool, physics="Origin normalization divides each sample by its own value at the unique z=0 point, setting that local normalization to one."),
-    Depends("external_denominator", "scheme", physics="The external scheme determines how the supplied renormalization factor is interpreted across the short- and long-distance regions."),
-    Recommends("external_denominator", "type", physics="External factors are not fitted in this stage, so external-denominator jobs use type='apply'.", default="apply"),
-    Value("external_denominator.type", Literal["apply"], physics="External-denominator jobs apply an authored renormalization prescription rather than fitting one."),
-    Value("external_denominator.scheme", Literal["ratio", "hybrid", "msbar", "ri_mom"], physics="The supplied factor represents the selected ratio, hybrid, MSbar, or RI/MOM renormalization prescription."),
-    Provides("external_denominator", "ratio", "external_denominator.scheme", physics="External ratio jobs apply a supplied denominator to the target matrix element."),
-    Provides("external_denominator", "ri_mom", "external_denominator.scheme", physics="RI/MOM multiplies the target by the external complex Z(z) table."),
-    Recommends("external_denominator.ri_mom", "conjugate", physics="Conjugate the bare target before multiplying by the supplied complex Z(z).", default=True),
-    Value("external_denominator.ri_mom.conjugate", bool, physics="RI/MOM application may conjugate the bare matrix element before multiplication by Z(z)."),
-    Recommends("external_denominator.ri_mom", "projector", default="pslash", physics="Projector used for the supplied RI-prime/MOM subtraction."),
-    Value("external_denominator.ri_mom.projector", Literal["pslash"], physics="Q200 uses the slash-p projector."),
-    Depends("external_denominator.ri_mom", "mu_r_lattice", physics="RI-prime/MOM Euclidean subtraction scale in lattice units."),
-    Value("external_denominator.ri_mom.mu_r_lattice", (float, int), validator=_positive, physics="Positive a times mu_R."),
-    Depends("external_denominator.ri_mom", "pz_r_lattice", physics="RI-prime/MOM longitudinal subtraction momentum in lattice units."),
-    Value("external_denominator.ri_mom.pz_r_lattice", (float, int), validator=_positive, physics="Positive a times p_R^z."),
-    Recommends("external_denominator.ri_mom", "zmax_lattice", default=None, physics="Optional explicit upper limit for the Z-table application."),
-    Value("external_denominator.ri_mom.zmax_lattice", int, validator=_positive, physics="Largest requested z/a covered by Z."),
-    Provides("external_denominator", "hybrid", "external_denominator.scheme", physics="External hybrid renormalization separates perturbative short-distance treatment from predominantly nonperturbative long-distance mass subtraction."),
-    Depends("external_denominator.hybrid", "zs_fm", physics="The switching distance marks the boundary between the short-range and long-range hybrid prescriptions."),
-    Depends("external_denominator.hybrid", "m0_gev", physics="The long-distance hybrid correction includes an explicit renormalon-related linear mass contribution."),
-    Depends("external_denominator.hybrid", "delta_m_gev", physics="The long-distance hybrid correction includes the linear-power-divergence mass contribution associated with the Wilson line."),
-    Value("external_denominator.hybrid.zs_fm", (int, float), physics="The hybrid short/long-distance boundary is a finite positive physical distance in fm and must be represented on the z grid.", validator=_positive),
-    Value("external_denominator.hybrid.m0_gev", (int, float), physics="Renormalon-related linear mass parameter for the long-distance hybrid correction, in GeV.", validator=_finite),
-    Value("external_denominator.hybrid.delta_m_gev", (int, float), physics="Linear-power-divergence mass contribution for the long-distance hybrid correction, in GeV.", validator=_finite),
-    Provides("external_denominator", "msbar", "external_denominator.scheme", physics="External MSbar jobs use a denominator determined in the MSbar prescription and record its perturbative scale."),
-    Depends("external_denominator.msbar", "mu", physics="An externally determined MSbar factor must be associated with an explicit perturbative scale."),
-    Value("external_denominator.msbar.mu", (int, float), physics="The external MSbar perturbative scale is finite and positive.", validator=_positive),
+    Depends("external_factor", "scheme", physics="The external scheme determines how the supplied renormalization factor is interpreted across the short- and long-distance regions."),
+    Recommends("external_factor", "type", physics="External factors are not fitted in this stage, so external-factor jobs use type='apply'.", default="apply"),
+    Value("external_factor.type", Literal["apply"], physics="External-denominator jobs apply an authored renormalization prescription rather than fitting one."),
+    Value("external_factor.scheme", Literal["ratio", "hybrid", "msbar", "ri_mom"], physics="The supplied factor represents the selected ratio, hybrid, MSbar, or RI/MOM renormalization prescription."),
+    Provides("external_factor", "ratio", "external_factor.scheme", physics="External ratio jobs apply a supplied denominator to the target matrix element."),
+    Provides("external_factor", "ri_mom", "external_factor.scheme", physics="RI/MOM multiplies the target by the external complex Z(z) table."),
+    Recommends("external_factor.ri_mom", "conjugate", physics="Conjugate the bare target before multiplying by the supplied complex Z(z).", default=True),
+    Value("external_factor.ri_mom.conjugate", bool, physics="RI/MOM application may conjugate the bare matrix element before multiplication by Z(z)."),
+    Recommends("external_factor.ri_mom", "projector", default="pslash", physics="Projector used for the supplied RI-prime/MOM subtraction."),
+    Value("external_factor.ri_mom.projector", Literal["pslash"], physics="Q200 uses the slash-p projector."),
+    Depends("external_factor.ri_mom", "mu_r_lattice", physics="RI-prime/MOM Euclidean subtraction scale in lattice units."),
+    Value("external_factor.ri_mom.mu_r_lattice", (float, int), validator=_positive, physics="Positive a times mu_R."),
+    Depends("external_factor.ri_mom", "pz_r_lattice", physics="RI-prime/MOM longitudinal subtraction momentum in lattice units."),
+    Value("external_factor.ri_mom.pz_r_lattice", (float, int), validator=_positive, physics="Positive a times p_R^z."),
+    Recommends("external_factor.ri_mom", "zmax_lattice", default=None, physics="Optional explicit upper limit for the Z-table application."),
+    Value("external_factor.ri_mom.zmax_lattice", int, validator=_positive, physics="Largest requested z/a covered by Z."),
+    Provides("external_factor", "hybrid", "external_factor.scheme", physics="External hybrid renormalization separates perturbative short-distance treatment from predominantly nonperturbative long-distance mass subtraction."),
+    Depends("external_factor.hybrid", "zs_fm", physics="The switching distance marks the boundary between the short-range and long-range hybrid prescriptions."),
+    Depends("external_factor.hybrid", "m0_gev", physics="The long-distance hybrid correction includes an explicit renormalon-related linear mass contribution."),
+    Depends("external_factor.hybrid", "delta_m_gev", physics="The long-distance hybrid correction includes the linear-power-divergence mass contribution associated with the Wilson line."),
+    Value("external_factor.hybrid.zs_fm", (int, float), physics="The hybrid short/long-distance boundary is a finite positive physical distance in fm and must be represented on the z grid.", validator=_positive),
+    Value("external_factor.hybrid.m0_gev", (int, float), physics="Renormalon-related linear mass parameter for the long-distance hybrid correction, in GeV.", validator=_finite),
+    Value("external_factor.hybrid.delta_m_gev", (int, float), physics="Linear-power-divergence mass contribution for the long-distance hybrid correction, in GeV.", validator=_finite),
+    Provides("external_factor", "msbar", "external_factor.scheme", physics="External MSbar jobs use a denominator determined in the MSbar prescription and record its perturbative scale."),
+    Depends("external_factor.msbar", "mu", physics="An externally determined MSbar factor must be associated with an explicit perturbative scale."),
+    Value("external_factor.msbar.mu", (int, float), physics="The external MSbar perturbative scale is finite and positive.", validator=_positive),
     Depends("self_renormalization", "scheme", physics="Self-renormalization selects ratio, hybrid, or MSbar for the fitted factor and its target application."),
     Recommends("self_renormalization", "type", physics="Self-renormalization uses type='fit' to extract a reusable factor from reference matrix elements and type='apply' to use it on target matrix elements.", default="apply"),
     Value("self_renormalization.type", Literal["fit", "apply"], physics="A self-renormalization job either extracts the factor from references or applies it to a target."),
@@ -250,21 +250,21 @@ JOB_CONDITIONAL_RULES = (
     Source("tmd_ratio.reference.inputs.local", physics="The local current is an earlier job or NetCDF artifact."),
     Depends("tmd_ratio.apply.inputs", "denominator", physics="The transverse reference is applied without resampling again."),
     Source("tmd_ratio.apply.inputs.denominator", physics="The reference is an earlier job or NetCDF artifact."),
-    Depends("external_denominator", "inputs", physics="External renormalization applies the supplied denominator factor to one target matrix element."),
-    Depends("external_denominator.inputs", "target", physics="The target is the bare matrix element selected for renormalization."),
-    Depends("external_denominator.ratio", "inputs", physics="External ratio job inputs are explicit."),
-    Depends("external_denominator.ratio.inputs", "denominator", physics="The external ratio denominator is explicit."),
-    Depends("external_denominator.hybrid", "inputs", physics="External hybrid job inputs are explicit."),
-    Depends("external_denominator.hybrid.inputs", "denominator", physics="The short-distance hybrid denominator is explicit."),
-    Depends("external_denominator.msbar", "inputs", physics="External MSbar job inputs are explicit."),
-    Depends("external_denominator.msbar.inputs", "denominator", physics="The external MSbar denominator is explicit."),
-    Depends("external_denominator.ri_mom", "inputs", physics="External RI/MOM job inputs are explicit."),
-    Depends("external_denominator.ri_mom.inputs", "z_factor", physics="The external RI/MOM Z(z) table is explicit."),
-    Source("external_denominator.inputs.target", physics="The target comes from one prior job or external file source."),
-    Source("external_denominator.ratio.inputs.denominator", physics="The external ratio denominator comes from one prior job, file, or nonzero constant.", allow_constant=True),
-    Source("external_denominator.hybrid.inputs.denominator", physics="The external hybrid denominator comes from one prior job, file, or nonzero constant.", allow_constant=True),
-    Source("external_denominator.msbar.inputs.denominator", physics="The external MSbar denominator comes from one prior job, file, or nonzero constant.", allow_constant=True),
-    Source("external_denominator.ri_mom.inputs.z_factor", physics="The RI/MOM Z(z) table is an external text file.", allow_job=False),
+    Depends("external_factor", "inputs", physics="External renormalization applies the supplied denominator factor to one target matrix element."),
+    Depends("external_factor.inputs", "target", physics="The target is the bare matrix element selected for renormalization."),
+    Depends("external_factor.ratio", "inputs", physics="External ratio job inputs are explicit."),
+    Depends("external_factor.ratio.inputs", "denominator", physics="The external ratio denominator is explicit."),
+    Depends("external_factor.hybrid", "inputs", physics="External hybrid job inputs are explicit."),
+    Depends("external_factor.hybrid.inputs", "denominator", physics="The short-distance hybrid denominator is explicit."),
+    Depends("external_factor.msbar", "inputs", physics="External MSbar job inputs are explicit."),
+    Depends("external_factor.msbar.inputs", "denominator", physics="The external MSbar denominator is explicit."),
+    Depends("external_factor.ri_mom", "inputs", physics="External RI/MOM job inputs are explicit."),
+    Depends("external_factor.ri_mom.inputs", "z_factor", physics="The external RI/MOM Z(z) table is explicit."),
+    Source("external_factor.inputs.target", physics="The target comes from one prior job or external file source."),
+    Source("external_factor.ratio.inputs.denominator", physics="The external ratio denominator comes from one prior job, file, or nonzero constant.", allow_constant=True),
+    Source("external_factor.hybrid.inputs.denominator", physics="The external hybrid denominator comes from one prior job, file, or nonzero constant.", allow_constant=True),
+    Source("external_factor.msbar.inputs.denominator", physics="The external MSbar denominator comes from one prior job, file, or nonzero constant.", allow_constant=True),
+    Source("external_factor.ri_mom.inputs.z_factor", physics="The RI/MOM Z(z) table is an external text file.", allow_job=False),
     Depends("self_renormalization.fit", "inputs", physics="Self-renormalization fitting extracts a reusable factor from reference matrix elements at multiple lattice spacings."),
     Depends("self_renormalization.fit.inputs", "reference", physics="The reference matrix elements used to extract the factor must be explicit."),
     Source("self_renormalization.fit.inputs.reference", physics="The fit reference is one (a,z) source or an ordered source list at different lattice spacings sharing the physical z grid.", allow_list=True),
@@ -319,17 +319,17 @@ def check_path(context: CheckContext) -> Issue | None:
         return None
     if strategy == "tmd_ratio" and params.get("normalization"):
         return Issue("normalization", "must be false for explicit TMD local-current normalization", physics)
-    if strategy == "external_denominator" and params.get("scheme") == "ri_mom":
+    if strategy == "external_factor" and params.get("scheme") == "ri_mom":
         mu_r, pz_r = params.get("mu_r_lattice"), params.get("pz_r_lattice")
         if isinstance(mu_r, (int, float)) and isinstance(pz_r, (int, float)) and pz_r > 0:
             ratio = mu_r / pz_r
             squared = ratio * ratio
             if not math.isfinite(squared) or squared - 1 < 1e-6:
                 return Issue("mu_r_lattice", "requires finite r with r - 1 >= 1e-6", physics)
-    if strategy == "external_denominator" and params.get("scheme") == "ri_mom" and params.get("normalization"):
+    if strategy == "external_factor" and params.get("scheme") == "ri_mom" and params.get("normalization"):
         return Issue("normalization", "must be false for RI/MOM factor application", physics)
-    if "conjugate" in params and (strategy != "external_denominator" or params.get("scheme") != "ri_mom"):
-        return Issue("conjugate", "is valid only for external_denominator with scheme='ri_mom'", physics)
+    if "conjugate" in params and (strategy != "external_factor" or params.get("scheme") != "ri_mom"):
+        return Issue("conjugate", "is valid only for external_factor with scheme='ri_mom'", physics)
     if job_type == "fit" and strategy != "self_renormalization":
         return Issue("type", "fit is available only for self_renormalization", physics)
     if job_type == "fit" and "d" not in params:
@@ -352,14 +352,14 @@ def check_hybrid(context: CheckContext) -> Issue | None:
         missing = ["zs_fm"] if "zs_fm" not in params else []
         if missing:
             return Issue("zs_fm", "is required by scheme='hybrid'", physics)
-        if params.get("strategy") == "external_denominator" and "denominator" not in inputs:
+        if params.get("strategy") == "external_factor" and "denominator" not in inputs:
             return Issue("inputs.denominator", "is required for hybrid external renormalization", physics)
-        if params.get("strategy") == "external_denominator":
+        if params.get("strategy") == "external_factor":
             missing = [key for key in ("m0_gev", "delta_m_gev") if key not in params]
             if missing:
                 return Issue(missing[0], "is required for hybrid external renormalization", physics)
         elif "delta_m_gev" in params:
-            return Issue("delta_m_gev", "delta_m_gev is an external-denominator hybrid parameter", physics)
+            return Issue("delta_m_gev", "delta_m_gev is an external-factor hybrid parameter", physics)
     return None
 
 
@@ -380,9 +380,9 @@ def check_inputs(context: CheckContext) -> Issue | None:
         else {"target", "denominator" if params.get("operation") == "apply" else "local"}
         if strategy == "tmd_ratio"
         else {"target", "z_factor"}
-        if strategy == "external_denominator" and scheme == "ri_mom"
+        if strategy == "external_factor" and scheme == "ri_mom"
         else {"target", "denominator"}
-        if strategy == "external_denominator"
+        if strategy == "external_factor"
         else {"reference"}
         if job_type == "fit"
         else {"target", "denominator", "zR"}
@@ -413,7 +413,7 @@ def check_inputs(context: CheckContext) -> Issue | None:
             for value in values
         ):
             return Issue(f"inputs.{role}", "contains an invalid job, file, list, or constant source", physics)
-    if params.get("strategy") == "external_denominator":
+    if params.get("strategy") == "external_factor":
         if params.get("scheme") == "hybrid" and not isinstance(context.inputs.get("denominator"), (str, dict)):
             return Issue("inputs.denominator", "hybrid requires a coordinate-dependent source", physics)
         if "zs_fm" in params and params.get("scheme") != "hybrid":

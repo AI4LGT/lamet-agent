@@ -15,7 +15,7 @@ def run(context: ToolContext) -> dict[str, object]:
             aligned[role] = [physical_z_coordinates(load_data(item)) for item in value]
         elif (
             role == "z_factor"
-            and context.params.get("strategy") == "external_denominator"
+            and context.params.get("strategy") in {"external_factor", "external_denominator"}
             and context.params.get("scheme") == "ri_mom"
         ):
             continue

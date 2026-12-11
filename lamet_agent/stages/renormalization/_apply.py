@@ -119,6 +119,8 @@ def run(context: ToolContext) -> dict[str, object]:
         raise ValueError("target must be one source")
     params = context.params
     strategy = params["strategy"]
+    if strategy == "external_denominator":
+        strategy = "external_factor"
     scheme = params["scheme"]
     normalize_inputs = bool(params["normalization"])
     sample_error_mode = str(context.manifest["metadata"]["sample_error_mode"])
@@ -287,7 +289,7 @@ def run(context: ToolContext) -> dict[str, object]:
             "zR_input_range_fm": [float(z_factor[0]), float(z_factor[-1])],
             **extrapolation,
         }
-    elif strategy == "external_denominator" and scheme == "ri_mom":
+    elif strategy == "external_factor" and scheme == "ri_mom":
         source = context.inputs["z_factor"]
         if isinstance(source, dict):
             source = source.get("file")
