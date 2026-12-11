@@ -14,16 +14,16 @@ import re
 from pathlib import Path
 from typing import Any
 
+import json5
 import numpy as np
 
 from lamet_agent.data import EnsembleData, EnsembleInfo
 
 
-def load_descriptor(path: Path, *, selected_ids: set[str] | None = None) -> dict[str, Any]:
-    """Load the selected ensemble from one project correlator descriptor."""
-    if path.suffix.lower() != ".json" or not path.is_file():
-        raise ValueError(f"correlator descriptor must be an existing .json file: {path}")
-    document = json.loads(path.read_text(encoding="utf-8"))
+def _read_descriptor_records(path: Path) -> dict[str, dict[str, Any]]:
+    if not path.is_file():
+        raise ValueError(f"expected an existing correlator descriptor file: {path}")
+    document = json5.loads(path.read_text(encoding="utf-8"))
     if not isinstance(document, dict) or set(document) != {"correlators"}:
         raise ValueError("project correlator descriptor requires exactly one correlators list")
     records = document["correlators"]
@@ -32,10 +32,19 @@ def load_descriptor(path: Path, *, selected_ids: set[str] | None = None) -> dict
     record_ids = [record.get("id") for record in records]
     if any(not isinstance(value, str) or not value for value in record_ids) or len(set(record_ids)) != len(record_ids):
         raise ValueError("project correlator ids must be nonempty and unique")
-    requested = set(record_ids) if selected_ids is None else selected_ids
-    selected = [record for record in records if record["id"] in requested]
-    if {record["id"] for record in selected} != requested:
+    return dict(zip(record_ids, records))
+
+
+def load_descriptor(path: Path, *, selected_ids: set[str] | None = None) -> dict[str, Any]:
+    """Load the selected ensemble from one project correlator descriptor."""
+    records = _read_descriptor_records(path)
+    if selected_ids is not None and not selected_ids.issubset(records):
         raise ValueError("selected record ids are not present in the project descriptor")
+    selected = [record for key, record in records.items() if selected_ids is None or key in selected_ids]
+    return _load_selected_records(path, selected)
+
+
+def _load_selected_records(path: Path, selected: list[dict[str, Any]]) -> dict[str, Any]:
     ensembles = [record.get("ensemble") for record in selected]
     counts = [record.get("count") for record in selected]
     if any(not isinstance(value, dict) for value in ensembles) or any(value != ensembles[0] for value in ensembles[1:]):
@@ -425,6 +434,7 @@ def prepare_resampling_groups(document: dict[str, Any], root: Path) -> dict[str,
     groups: dict[str, dict[str, Any]] = {}
     masks: dict[str, np.ndarray] = {}
     exclusion_reasons: dict[str, dict[str, list[dict[str, str]]]] = {}
+    descriptors: dict[Path, dict[str, dict[str, Any]]] = {}
     for job in block.get("jobs", []):
         params = {**block.get("defaults", {}), **job}
         for source in job.get("inputs", {}).get("correlators", []):
@@ -432,14 +442,17 @@ def prepare_resampling_groups(document: dict[str, Any], root: Path) -> dict[str,
             if not path.is_absolute():
                 path = root / path
             # Inspect selectors before loading large legacy datasets.
-            records = json.loads(path.read_text(encoding="utf-8"))["correlators"]
-            record = next(record for record in records if record["id"] == source["id"])
+            if path not in descriptors:
+                descriptors[path] = _read_descriptor_records(path)
+            record = descriptors[path].get(source["id"])
+            if record is None:
+                raise ValueError(f"correlator id {source['id']!r} is missing from {path}")
             group = record.get("selectors", {}).get("resample_group")
             if group is None:
                 continue
             if not isinstance(group, str) or not group:
                 raise ValueError("resample_group must be a nonempty string")
-            loaded = load_descriptor(path, selected_ids={source["id"]})
+            loaded = _load_selected_records(path, [record])
             data = loaded["correlators"][source["id"]]
             count = data.n_sample
             identities = record.get("selectors", {}).get("configuration_ids", list(range(count)))

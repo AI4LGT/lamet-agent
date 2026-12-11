@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
+import json5
 from prompt_toolkit import PromptSession
 from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
 from prompt_toolkit.completion import Completer, Completion, PathCompleter
@@ -547,19 +548,19 @@ class TerminalUi(PlainUi):
 
     def _edit(self, state: Any) -> None:
         editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
-        descriptor, name = tempfile.mkstemp(suffix=".json", prefix="lamet-plan-")
+        descriptor, name = tempfile.mkstemp(suffix=".json5", prefix="lamet-plan-")
         path = Path(name)
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
                 handle.write(json.dumps(state.candidate, indent=2, ensure_ascii=False) + "\n")
             with self._foreground():
                 subprocess.run([*shlex.split(editor), str(path)], check=True)
-            document = json.loads(path.read_text(encoding="utf-8"))
+            document = json5.loads(path.read_text(encoding="utf-8"))
             if not isinstance(document, dict):
                 raise ValueError("edited manifest root must be an object")
             state.replace_candidate(document, note="user external editor")
             self.log(f"Edited manifest loaded; {len(state.issues)} validation issues remain.")
-        except (OSError, subprocess.CalledProcessError, ValueError, json.JSONDecodeError) as exc:
+        except (OSError, subprocess.CalledProcessError, ValueError) as exc:
             self.log(f"Editor changes were not applied: {exc}", level="error")
         finally:
             try:

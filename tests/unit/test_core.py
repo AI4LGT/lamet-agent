@@ -435,14 +435,14 @@ def test_auto_progress_uses_stage_mode_only_for_authored_systematics() -> None:
     assert _resolve_progress_mode("none", has_systematics=True) == "none"
 
 
-def test_manifest_loader_accepts_jsonc_comments(tmp_path: Path) -> None:
-    path = tmp_path / "manifest.jsonc"
+def test_manifest_loader_accepts_json5(tmp_path: Path) -> None:
+    path = tmp_path / "manifest.json"
     path.write_text(
         """{
   // A URL-like string is content, not a comment.
-  "metadata": {"run_id": "https://example.test/*run*/"},
+  metadata: {run_id: 'https://example.test/*run*/',},
   /* Stage blocks may be documented inline. */
-  "stages": {}
+  stages: {review: {jobs: ['a', 'b',],},},
 }
 """,
         encoding="utf-8",
@@ -451,7 +451,7 @@ def test_manifest_loader_accepts_jsonc_comments(tmp_path: Path) -> None:
     assert manifest.path == path.resolve()
     assert manifest.document == {
         "metadata": {"run_id": "https://example.test/*run*/"},
-        "stages": {},
+        "stages": {"review": {"jobs": ["a", "b"]}},
     }
 
 
@@ -479,8 +479,8 @@ def test_base_rules_own_manifest_envelope_types(tmp_path: Path, field: str, valu
 
 def test_manifest_loader_rejects_unterminated_jsonc_comment(tmp_path: Path) -> None:
     path = tmp_path / "manifest.jsonc"
-    path.write_text('{"metadata": {} /* unfinished', encoding="utf-8")
-    with pytest.raises(json.JSONDecodeError, match="Unterminated block comment"):
+    path.write_text('{\n"metadata": {} /* unfinished', encoding="utf-8")
+    with pytest.raises(ValueError, match=r":2\b.*column \d+"):
         load_manifest(path)
 
 
@@ -1614,7 +1614,7 @@ def test_fourier_manifest_validation_defers_input_hadron_check(tmp_path: Path) -
     descriptor = json.loads((examples / "pion_pdf_gi_correlators.json").read_text(encoding="utf-8"))
     for record in descriptor["correlators"]:
         record["hadron"]["name"] = "kaon"
-    descriptor_path = tmp_path / "unsupported_hadron_correlators.json"
+    descriptor_path = tmp_path / "unsupported_hadron_correlators"
     descriptor_path.write_text(json.dumps(descriptor), encoding="utf-8")
     for job in document["stages"]["correlator_analysis"]["jobs"]:
         for record in job["inputs"]["correlators"]:

@@ -1,6 +1,6 @@
 """Run the LaMET Agent CLI.
 
-Purpose: validate, plan, or execute one JSON manifest.
+Purpose: validate, plan, or execute one JSON5 manifest.
 Inputs: a manifest path plus command-specific output/provider options.
 Outputs: deterministic issue text, a completed manifest, or a JSON run summary.
 Example: ``python -m lamet_agent validate examples/pion_pdf_gi_manifest.json``.
@@ -18,7 +18,7 @@ from .agent import create_session
 from .cs_kernel import build_manifest as build_cs_kernel
 from .contract import Issue
 from .llm import create_backend
-from .manifest import Manifest, load_manifest
+from .manifest import load_manifest
 from .ui import PlainUi, create_ui, use_ui
 
 
@@ -30,15 +30,10 @@ def _render_issues(issues: Sequence[Issue]) -> str:
     return "\n".join(f"{issue.path}: {issue.message} ({issue.physics})" for issue in issues)
 
 
-def _validate(path: Path) -> tuple[Manifest, list[Issue]]:
-    manifest = load_manifest(path)
-    return manifest, manifest.validate()
-
-
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="lamet-agent")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    validate = subparsers.add_parser("validate", help="validate one JSON manifest")
+    validate = subparsers.add_parser("validate", help="validate one JSON5 manifest")
     validate.add_argument("manifest", type=Path)
     plan = subparsers.add_parser("plan", help="complete an incomplete manifest through an interactive LLM TUI")
     plan.add_argument("manifest", type=Path)
@@ -86,34 +81,33 @@ def main(argv: list[str] | None = None) -> int:
 
 def _dispatch(args: argparse.Namespace, cli_ui: PlainUi) -> int:
     try:
-        document = json.loads(args.manifest.read_text(encoding="utf-8"))
-        analysis = document.get("analysis") if isinstance(document, dict) else None
+        manifest = load_manifest(args.manifest)
+        analysis = manifest.document.get("analysis")
         if analysis is not None:
             if not isinstance(analysis, str) or analysis not in ANALYSES:
                 raise ValueError(f"Unknown registered analysis: {analysis}")
             if args.command == "validate":
-                with TemporaryDirectory(dir=args.manifest.resolve().parent) as temporary:
-                    prepared = ANALYSES[analysis](document, args.manifest.resolve(), work_directory=Path(temporary))
+                with TemporaryDirectory(dir=manifest.path.parent) as temporary:
+                    prepared = ANALYSES[analysis](manifest.document, manifest.path, work_directory=Path(temporary))
                     issues = prepared.validate()
                 message = _render_issues(issues) if issues else f"{analysis} raw inputs and four-stage graph are valid"
                 cli_ui.log(message)
                 return int(bool(issues))
             if args.command != "run":
                 raise ValueError(f"Use validate or run for the {analysis} analysis recipe")
-            prepared = ANALYSES[analysis](document, args.manifest.resolve())
-            issues = prepared.validate()
+            manifest = ANALYSES[analysis](manifest.document, manifest.path)
+            issues = manifest.validate()
             if issues:
                 raise ValueError(_render_issues(issues))
-            args.manifest = prepared.path
-            cli_ui.log(f"{analysis} pipeline: {prepared.path}")
+            cli_ui.log(f"{analysis} pipeline: {manifest.path}")
     except (KeyError, OSError, TypeError, ValueError) as exc:
         cli_ui.log(str(exc), level="error")
         return 2
     if args.command == "validate":
         cli_ui.set_phase("validate")
         try:
-            _, issues = _validate(args.manifest)
-        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            issues = manifest.validate()
+        except (OSError, ValueError) as exc:
             cli_ui.log(str(exc), level="error")
             return 2
         if issues:
@@ -128,7 +122,7 @@ def _dispatch(args: argparse.Namespace, cli_ui: PlainUi) -> int:
             backend = create_backend(args.provider, args.model, args.api_key_file, select_model=cli_ui.select_model)
             session = create_session(backend, ui=cli_ui)
             planned_path = session.plan_manifest(
-                args.manifest,
+                manifest,
                 output_path=args.output,
                 in_place=args.in_place,
                 plan_log_dir=args.plan_log_dir,
@@ -141,7 +135,7 @@ def _dispatch(args: argparse.Namespace, cli_ui: PlainUi) -> int:
                 raise ValueError("accepted plan is not valid:\n" + _render_issues(issues))
             session.ui.log(f"manifest written: {planned_path}")
             return 0
-        except (EOFError, OSError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
+        except (EOFError, OSError, ValueError, RuntimeError) as exc:
             (session.ui if session is not None else cli_ui).log(str(exc), level="error")
             return 2
         finally:
@@ -154,12 +148,11 @@ def _dispatch(args: argparse.Namespace, cli_ui: PlainUi) -> int:
     backend = None
     session = None
     try:
-        manifest = load_manifest(args.manifest)
         backend = create_backend(args.provider, args.model, args.api_key_file, select_model=cli_ui.select_model)
         session = create_session(backend, ui=cli_ui, progress_mode=args.progress)
         issues = session.validate_manifest(manifest)
         if issues:
-            planned_path = session.plan_manifest(args.manifest, run_after=True, plan_log_dir=args.plan_log_dir)
+            planned_path = session.plan_manifest(manifest, run_after=True, plan_log_dir=args.plan_log_dir)
             if planned_path is None:
                 return 1
             manifest = load_manifest(planned_path)
@@ -169,7 +162,7 @@ def _dispatch(args: argparse.Namespace, cli_ui: PlainUi) -> int:
         result = session.run_manifest(manifest)
         session.ui.log(json.dumps({"status": "completed", "jobs": sorted(result["summaries"])}, indent=2))
         return 0
-    except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         (session.ui if session is not None else cli_ui).log(str(exc), level="error")
         return 1
     finally:

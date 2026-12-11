@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import json5
+
 
 def catalog_path(context) -> Path:
     configured = context.params["catalog"]
@@ -20,14 +22,16 @@ def catalog_path(context) -> Path:
 
 def load_catalog(context) -> list[dict[str, Any]]:
     path = catalog_path(context)
-    records = json.loads(path.read_text(encoding="utf-8"))["papers"]
     inspire = {}
     if context.params["catalog"] == "builtin":
+        records = json.loads(path.read_text(encoding="utf-8"))["papers"]
         for entry in json.loads((path.parent / "inspirehep.json").read_text(encoding="utf-8")):
             metadata = entry.get("metadata", {})
             for eprint in metadata.get("arxiv_eprints", []):
                 if eprint.get("value"):
                     inspire[eprint["value"]] = metadata
+    else:
+        records = json5.loads(path.read_text(encoding="utf-8"))["papers"]
 
     normalized = []
     for record in records:

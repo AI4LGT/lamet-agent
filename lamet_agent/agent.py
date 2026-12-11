@@ -1107,7 +1107,7 @@ class _AgentSession:
 
     def plan_manifest(
         self,
-        manifest_path: str | Path,
+        manifest_path: str | Path | Manifest,
         *,
         output_path: str | Path | None = None,
         in_place: bool = False,
@@ -1133,7 +1133,7 @@ class _AgentSession:
 
     def _plan_manifest(
         self,
-        manifest_path: str | Path,
+        manifest_path: str | Path | Manifest,
         *,
         output_path: str | Path | None = None,
         in_place: bool = False,
@@ -1145,10 +1145,10 @@ class _AgentSession:
         from .plan.state import PlanState
         from .plan.tools import planning_controller_prompt, planning_tool_schemas, run_planning_tool
 
-        source = Path(manifest_path).expanduser().resolve()
         if output_path is not None and in_place:
             raise ValueError("output_path and in_place are mutually exclusive")
-        manifest = load_manifest(source)
+        manifest = manifest_path if isinstance(manifest_path, Manifest) else load_manifest(manifest_path)
+        source = manifest.path
         if in_place:
             target = source
         elif output_path is not None:

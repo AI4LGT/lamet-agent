@@ -1,15 +1,16 @@
-"""Plain JSON manifest loading, contract evaluation, and ordered job views."""
+"""JSON5 manifest loading, contract evaluation, and ordered job views."""
 
 from __future__ import annotations
 
 import copy
 import importlib.util
-import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Literal, Mapping, Sequence
+
+import json5
 
 from .contract import (
     CheckContext,
@@ -24,55 +25,6 @@ from .contract import (
 )
 
 _SAFE_STAGE = re.compile(r"^[a-z][a-z0-9_]*$")
-
-
-def _strip_json_comments(text: str) -> str:
-    """Remove JSONC comments while preserving strings and source positions."""
-    output = list(text)
-    index = 0
-    in_string = False
-    escaped = False
-    while index < len(text):
-        character = text[index]
-        if in_string:
-            if escaped:
-                escaped = False
-            elif character == "\\":
-                escaped = True
-            elif character == '"':
-                in_string = False
-            index += 1
-            continue
-        if character == '"':
-            in_string = True
-            index += 1
-            continue
-        if character != "/" or index + 1 >= len(text):
-            index += 1
-            continue
-        marker = text[index + 1]
-        if marker == "/":
-            output[index] = output[index + 1] = " "
-            index += 2
-            while index < len(text) and text[index] not in "\r\n":
-                output[index] = " "
-                index += 1
-            continue
-        if marker == "*":
-            start = index
-            output[index] = output[index + 1] = " "
-            index += 2
-            while index + 1 < len(text) and text[index : index + 2] != "*/":
-                if text[index] not in "\r\n":
-                    output[index] = " "
-                index += 1
-            if index + 1 >= len(text):
-                raise json.JSONDecodeError("Unterminated block comment", text, start)
-            output[index] = output[index + 1] = " "
-            index += 2
-            continue
-        index += 1
-    return "".join(output)
 
 
 def _nonnegative(value: int) -> bool:
@@ -338,12 +290,11 @@ _BASE_CHECKS = (_check_manifest_relations,)
 
 
 def load_manifest(path: str | Path) -> Manifest:
-    """Parse one JSON or JSONC manifest and retain its resolved source path."""
+    """Parse one JSON5 manifest and retain its resolved source path."""
     manifest_path = Path(path).expanduser().resolve()
     if not manifest_path.is_file():
         raise ValueError(f"Manifest does not exist: {path}")
-    text = manifest_path.read_text(encoding="utf-8")
-    document = json.loads(_strip_json_comments(text))
+    document = json5.loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(document, dict):
         raise ValueError("Manifest root must be a JSON object")
     return Manifest(manifest_path, document)

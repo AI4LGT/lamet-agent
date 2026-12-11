@@ -124,7 +124,7 @@ agent framework.
 
 ## Manifest and contract lifecycle
 
-`load_manifest()` parses JSON or JSONC and retains the absolute source path.
+`load_manifest()` parses JSON5 and retains the absolute source path.
 Relative `metadata.root_directory` values are resolved from that path;
 root-relative file inputs and `artifacts_directory` are then resolved from the
 resulting root directory.

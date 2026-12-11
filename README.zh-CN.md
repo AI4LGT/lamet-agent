@@ -44,7 +44,7 @@ uv pip install -e ".[codex]"
 
 ### 其他提供商
 
-API 提供商（`openai`、`anthropic`、`gemini`、`grok`、`deepseek`，或自定义的兼容 OpenAI 的 HTTP(S) URL）需要执行 `python3 -m pip install -e .`（不使用 `[codex]` extra），并通过 `--api-key-file` 或相应提供商的环境变量提供密钥。详情参见[提供商和模型](#提供商和模型)。
+API 提供商（`openai`、`anthropic`、`google`、`xai`、`deepseek`，或自定义的兼容 OpenAI 的 HTTP(S) URL）需要执行 `python3 -m pip install -e .`（不使用 `[codex]` extra），并通过 `--api-key-file` 或相应提供商的环境变量提供密钥。详情参见[提供商和模型](#提供商和模型)。
 
 ```bash
 lamet-agent run examples/pion_pdf_cg_manifest.json \
@@ -81,7 +81,7 @@ lamet-agent {validate,plan,run} ...
 lamet-agent validate MANIFEST
 ```
 
-Validate 读取 JSON 或 JSONC，并且不与 LLM 通信。它检查 manifest envelope、stage contract、systematics 声明、job DAG、路径、关联函数 descriptor 和 kernel 参数。
+Validate 读取 JSON5 manifest，并且不与 LLM 通信。它检查 manifest envelope、stage contract、systematics 声明、job DAG、路径、关联函数 descriptor 和 kernel 参数。
 
 ### 规划
 
@@ -141,14 +141,14 @@ Run 在执行数值 stages 前先进行验证。如果验证失败，它会使�
 
 #### 兼容 OpenAI 的 API
 
-已注册的 API 提供商包括 `openai`、`anthropic`、`gemini`、`grok` 和 `deepseek`。每个提供商都从 `--api-key-file` 或相应环境变量中读取 API key：
+已注册的 API 提供商包括 `openai`、`anthropic`、`google`、`xai` 和 `deepseek`。每个提供商都从 `--api-key-file` 或相应环境变量中读取 API key：
 
 | 提供商    | 环境变量            |
 | --------- | ------------------- |
 | OpenAI    | `OPENAI_API_KEY`    |
 | Anthropic | `ANTHROPIC_API_KEY` |
-| Gemini    | `GEMINI_API_KEY`    |
-| Grok      | `GROK_API_KEY`      |
+| Google    | `GOOGLE_API_KEY`    |
+| xAI       | `XAI_API_KEY`       |
 | DeepSeek  | `DEEPSEEK_API_KEY`  |
 
 所有提供商都会在选择前发现可用模型：API 提供商使用 `/models`，Codex 使用 app-server 的 `model/list`，Claude Code 使用 SDK server 的初始化清单（包括别名和已解析的 model ID）。省略 `--model`，或提供一个不可用的 ID，即可在共用界面中按编号或名称选择模型。即使只有一个可用模型，也不会自动选定。库的调用方可以向 `create_backend` 传入 `select_model` 回调；如果没有该回调，缺失或不可用的模型会报错并列出可用选项。也可以直接把兼容 OpenAI 的 HTTP(S) base URL 作为提供商传入。
@@ -262,7 +262,7 @@ print(array.attrs)
 
 ## Manifest 示例
 
-loader 接受 JSON 和 JSONC 注释。当前 manifest envelope 为：
+Manifest 支持 JSON5 语法，包括 `//` 行注释、`/* … */` 块注释，以及数组和对象末尾的逗号。原有的 `.json` 和 `.jsonc` 文件也可直接使用。Plan 写入 manifest 时会将配置值保存为 JSON，原文中的注释会被移除。
 
 ```json
 {
@@ -333,7 +333,7 @@ loader 接受 JSON 和 JSONC 注释。当前 manifest envelope 为：
 
 ## 标准关联函数 HDF5 格式
 
-关联函数 jobs 从 descriptor JSON 中选择一条记录：
+关联函数 jobs 按 ID 从 JSON5 descriptor 中选择记录。文件名可以自定，也可以省略后缀。
 
 ```json
 {"json": "examples/pion_pdf_cg_correlators.json", "id": "p5_3pt"}

@@ -2,8 +2,10 @@
 
 import json
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import h5py
+import json5
 import numpy as np
 import pytest
 
@@ -109,8 +111,8 @@ def _descriptor(tmp_path):
                 "current": {"kernel_operator": "g5", "parton": "quark", "renormalization_scheme": "ratio"},
                 "source_sink_separation": None,
             })
-    path = tmp_path / "correlators.json"
-    path.write_text(json.dumps({"correlators": records}))
+    path = tmp_path / "correlators"
+    path.write_text("{ /* shared ensemble */ correlators: [\n" + ",\n".join(map(json.dumps, records)) + ",\n],}")
     return path, ensemble
 
 
@@ -122,7 +124,9 @@ def test_group_preflight_unions_invalid_configs_only_over_all_authored_fit_domai
         "defaults": {"fit_scope": ["qda"], "component": "both", "pt2_windows": [{"tmin": 2, "tmax": 5}]},
         "jobs": jobs,
     }}}
-    group = prepare_resampling_groups(document, tmp_path)["shared"]
+    with patch.object(json5, "loads", wraps=json5.loads) as parse:
+        group = prepare_resampling_groups(document, tmp_path)["shared"]
+    parse.assert_called_once_with(path.read_text(encoding="utf-8"))
     assert group["retained_indices"] == [0, 3, 4, 5]
     assert group["excluded_indices"] == [1, 2]
     assert group["exclusion_reasons"] == {

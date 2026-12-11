@@ -470,9 +470,9 @@ def test_cli_run_invalid_manifest_plans_then_runs_accepted_manifest(
         def validate_manifest(self, manifest, **_kwargs):
             return manifest.validate()
 
-        def plan_manifest(self, manifest_path, **_kwargs):
+        def plan_manifest(self, manifest, **_kwargs):
             assert _kwargs["run_after"] is True
-            events.append(("plan", Path(manifest_path).resolve()))
+            events.append(("plan", manifest.path))
             return accepted
 
         def run_manifest(self, manifest):
@@ -501,6 +501,14 @@ def test_cli_validate_never_constructs_an_llm_backend(tmp_path: Path, monkeypatc
     )
 
     assert cli.main(["validate", str(path)]) == 1
+
+
+def test_cli_validate_accepts_json5(tmp_path: Path) -> None:
+    from lamet_agent.__main__ import main
+
+    path, document = _review_manifest(tmp_path, include_seed=True)
+    path.write_text("// run configuration\n" + json.dumps(document)[:-1] + ",}", encoding="utf-8")
+    assert main(["validate", str(path)]) == 0
 
 
 def test_plan_uses_unique_shared_transcripts_for_response_repair(tmp_path):

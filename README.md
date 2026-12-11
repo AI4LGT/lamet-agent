@@ -50,7 +50,7 @@ uv pip install -e ".[codex]"
 
 ### Other providers
 
-API providers (`openai`, `anthropic`, `gemini`, `grok`, `deepseek`, or a custom
+API providers (`openai`, `anthropic`, `google`, `xai`, `deepseek`, or a custom
 HTTP(S) OpenAI-compatible URL) need `python3 -m pip install -e .` (no `[codex]`
 extra) and a key via `--api-key-file` or the provider's environment variable.
 See [Providers and models](#providers-and-models) for details.
@@ -92,7 +92,7 @@ lamet-agent {validate,plan,run} ...
 lamet-agent validate MANIFEST
 ```
 
-Validate reads JSON or JSONC and performs no LLM communication. It checks the
+Validate reads JSON5 manifests and performs no LLM communication. It checks the
 manifest envelope, stage contracts, systematics declarations, job DAG, paths,
 correlator descriptors, and kernel parameters.
 
@@ -173,7 +173,7 @@ optional; available models are discovered from the Codex app server.
 
 #### OpenAI-compatible APIs
 
-The registered API providers are `openai`, `anthropic`, `gemini`, `grok`, and
+The registered API providers are `openai`, `anthropic`, `google`, `xai`, and
 `deepseek`. Each reads its API key from `--api-key-file` or the corresponding
 environment variable:
 
@@ -181,8 +181,8 @@ environment variable:
 | --------- | -------------------- |
 | OpenAI    | `OPENAI_API_KEY`     |
 | Anthropic | `ANTHROPIC_API_KEY`  |
-| Gemini    | `GEMINI_API_KEY`     |
-| Grok      | `GROK_API_KEY`       |
+| Google    | `GOOGLE_API_KEY`     |
+| xAI       | `XAI_API_KEY`        |
 | DeepSeek  | `DEEPSEEK_API_KEY`   |
 
 All providers discover their available models before selection: API providers use
@@ -365,7 +365,9 @@ physical layout documented by the corresponding stage report.
 
 ## Manifest Example
 
-The loader accepts JSON and JSONC comments. The current manifest envelope is:
+Manifests accept JSON5 syntax, including `//` and `/* … */` comments and a trailing
+comma in arrays and objects. Existing `.json` and `.jsonc` files work as before.
+When Plan writes a manifest, it serializes the values as JSON and drops comments.
 
 ```json
 {
@@ -452,7 +454,7 @@ in `resolved_manifest.json`.
 
 ## Standard Correlator HDF5 Format
 
-Correlator jobs select a record from a descriptor JSON:
+Correlator jobs select a record by ID from a JSON5 descriptor. The file can have any name.
 
 ```json
 {"json": "examples/pion_pdf_cg_correlators.json", "id": "p5_3pt"}
