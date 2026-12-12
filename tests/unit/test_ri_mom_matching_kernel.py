@@ -221,22 +221,31 @@ def test_matching_plot_slices_gpd_flavor_and_preserves_non_x_units(tmp_path, mon
         name="gpd_h_e",
     )
     curves = []
+    layouts = []
+    kernel_grids = []
     monkeypatch.setattr(_apply, "start_plot", lambda: None)
     monkeypatch.setattr(_apply, "hline", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         _apply, "errorband", lambda x_values, y_values, **kwargs: curves.append((kwargs["label"], x_values, y_values))
     )
-    monkeypatch.setattr(_apply, "configure_plot", lambda **kwargs: None)
+    monkeypatch.setattr(_apply, "configure_plot", lambda **kwargs: layouts.append(kwargs))
     monkeypatch.setattr(_apply, "save_figure", lambda *paths: None)
     context = ToolContext(
         {"metadata": {"sample_error_mode": "variance"}},
         tmp_path / "manifest.json",
         "matching",
         "gpd_match",
-        {"kernel_id": "identity", "order": "nlo", "resummation": "", "mu": 2.0, "lc_x_ls": x, "kernel_parameters": {}},
+        {
+            "kernel_id": "identity", "order": "nlo", "resummation": "", "mu": 2.0,
+            "lc_x_ls": {"start": -0.25, "stop": 0.75}, "kernel_parameters": {},
+        },
         {},
         {},
-        {"kernel": lambda x_out, x_in, *, momentum_gev, scale_gev: np.eye(len(x_out), len(x_in)), "quasi": quasi},
+        {
+            "kernel": lambda x_out, x_in, *, momentum_gev, scale_gev: kernel_grids.append((x_out, x_in))
+            or np.eye(len(x_out), len(x_in)),
+            "quasi": quasi,
+        },
         tmp_path,
         np.random.default_rng(1),
     )
@@ -251,9 +260,12 @@ def test_matching_plot_slices_gpd_flavor_and_preserves_non_x_units(tmp_path, mon
 
     assert len(curves) == 8
     assert all(
-        np.asarray(x_values).shape == (len(x),) and np.asarray(y_values).shape == (len(x),)
+        np.asarray(x_values).shape == (3,) and np.asarray(y_values).shape == (3,)
         for _, x_values, y_values in curves
     )
+    np.testing.assert_array_equal(kernel_grids[0][0], [-0.25, 0.25, 0.75])
+    np.testing.assert_array_equal(kernel_grids[0][1], x)
+    assert layouts[0]["xlim"] == (-0.25, 0.75)
     assert any("gpd=H" in label and "flavor=u-d" in label for label, _, _ in curves)
     assert any("gpd=E" in label and "flavor=u+d" in label for label, _, _ in curves)
     units = json.loads(context.output.attrs["units"])

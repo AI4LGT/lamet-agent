@@ -337,7 +337,12 @@ def run(context: ToolContext, *, candidate_id: str) -> dict[str, object]:
         sink_momentum = np.asarray(json.loads(data.attrs["sink_momentum"]), dtype=float)
         initial_pz = float(source_momentum[2] * data.ensemble.k_s)
         final_pz = float(sink_momentum[2] * data.ensemble.k_s)
-        xi = _longitudinal_skewness(initial_pz, final_pz, required=target_observable == "gpd")
+        zero_momentum_reference = initial_pz == 0.0 and final_pz == 0.0
+        xi = _longitudinal_skewness(
+            initial_pz,
+            final_pz,
+            required=target_observable == "gpd" and not zero_momentum_reference,
+        )
         if xi is not None:
             data.array.attrs["xi"] = xi
         fits = selected.get("application_fit", {}).get("fits", [])

@@ -19,7 +19,7 @@ from lamet_agent.plotting import (
     series_color,
     start_plot,
 )
-from lamet_agent.stages.matching.physics import apply_matrix, is_even_about_zero, select_output_component
+from lamet_agent.stages.matching.physics import apply_matrix, select_output_component
 
 
 def _one(value):
@@ -28,13 +28,6 @@ def _one(value):
             raise ValueError("matching accepts one quasi source")
         return value[0]
     return value
-
-
-def _nonnegative_x(values: EnsembleData, x_values: list[float]) -> tuple[EnsembleData, list[float]]:
-    selected = [value for value in x_values if float(value) >= -1e-12]
-    if not selected:
-        raise RuntimeError("matching plot has no nonnegative x coordinates")
-    return values.at("x", selected), selected
 
 
 def run(context: ToolContext) -> dict[str, object]:
@@ -144,6 +137,11 @@ def run(context: ToolContext) -> dict[str, object]:
         context.artifact_directory / "plots",
         sample_error_mode=str(context.manifest["metadata"]["sample_error_mode"]),
         job_id=context.job_id,
+        x_limits=(
+            (float(lc_x_ls["start"]), float(lc_x_ls["stop"]))
+            if isinstance(lc_x_ls, dict)
+            else (float(min(x_out)), float(max(x_out)))
+        ),
     )
     summary = {
         "stage_id": context.stage_id,
@@ -175,11 +173,11 @@ def write_result_plot(
     *,
     sample_error_mode: str,
     job_id: str,
+    x_limits: tuple[float, float],
 ) -> None:
     """Plot the quasi input and matched result, with a compact legend for multichannel data."""
     plot_min = np.inf
     plot_max = -np.inf
-    plotted_x: list[float] = []
     kinematic_label = kinematic_series_label(
         quasi.attrs,
         spacing_fm=getattr(quasi.ensemble, "a_s", None),
@@ -188,12 +186,15 @@ def write_result_plot(
     multichannel = len(quasi.dims) > 1
     quasi_label = "Quasi" if multichannel else f"quasi, {kinematic_label}"
     matched_label = "Light-cone" if multichannel else f"light-cone, {kinematic_label}"
+    plot_x_min, plot_x_max = x_limits
+    quasi_plot_x = [
+        value for value in quasi.coords["x"] if plot_x_min - 1e-12 <= float(value) <= plot_x_max + 1e-12
+    ]
+    quasi_for_plot = quasi.at("x", quasi_plot_x)
     base_series = (
-        (quasi, list(quasi.coords["x"]), quasi_label),
+        (quasi_for_plot, quasi_plot_x, quasi_label),
         (matched, list(matched.coords["x"]), matched_label),
     )
-    if not multichannel and is_even_about_zero(quasi):
-        base_series = tuple((*_nonnegative_x(values, x_values), label) for values, x_values, label in base_series)
     series = []
     start_plot()
     hline(0.0, color="black")
@@ -211,7 +212,6 @@ def write_result_plot(
     plot_series_index = 0
     for values, x_values, label in series:
         average = values.average(sample_error_mode)
-        plotted_x.extend(float(value) for value in np.asarray(x_values, dtype=float))
         x_axis = values.dims.index("x")
         average = np.moveaxis(np.asarray(average, dtype=object), x_axis, -1)
         if average.ndim == 1:
@@ -240,7 +240,7 @@ def write_result_plot(
     configure_plot(
         xlabel=r"$x$",
         ylabel="distribution",
-        xlim=(float(np.min(plotted_x)) - 0.01, float(np.max(plotted_x)) + 0.01),
+        xlim=(plot_x_min, plot_x_max),
         ylim=(plot_min - 0.2, plot_max + 1.0),
         legend=True,
         legend_below=multichannel,

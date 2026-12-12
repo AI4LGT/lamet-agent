@@ -14,7 +14,11 @@ from lamet_agent.data import EnsembleData
 from lamet_agent.parallel import FitNumericalError
 from lamet_agent.ui import warning
 from lamet_agent.stages._reporting import kinematic_series_label
-from lamet_agent.stages.fourier_transform._inspection import run as inspect
+from lamet_agent.stages.fourier_transform._inspection import (
+    _momentum_vector,
+    _rephase_measured_gpd,
+    run as inspect,
+)
 from lamet_agent.stages.fourier_transform._scan import attempt, publish
 from lamet_agent.stages.fourier_transform.ask import revise
 from lamet_agent.stages.fourier_transform.physics import backus_gilbert_transform, bind_sample_error_mode, load_data
@@ -133,13 +137,40 @@ def run(context: ToolContext, session: LlmSession) -> None:
     if context.params.get("method", "asymptotic_analysis") == "backus_gilbert":
         data = bind_sample_error_mode(load_data(context.inputs["input"]), context.manifest["metadata"])
         if str(context.manifest["metadata"]["target_observable"]).lower() == "gpd":
+            source_momentum = _momentum_vector(data, "source_momentum")
+            sink_momentum = _momentum_vector(data, "sink_momentum")
+            initial_pz = float(source_momentum[2] * data.ensemble.k_s)
+            final_pz = float(sink_momentum[2] * data.ensemble.k_s)
+            average_pz = (
+                float(data.attrs["momentum_gev"])
+                if initial_pz == final_pz
+                else 0.5 * (initial_pz + final_pz)
+            )
+            data.array.attrs.update(
+                {
+                    "momentum_gev": average_pz,
+                    "Pz_gev": average_pz,
+                    "initial_momentum_gev": initial_pz,
+                    "final_momentum_gev": final_pz,
+                    "delta_momentum_gev": final_pz - initial_pz,
+                }
+            )
+            source_phase = str(data.attrs.get("phase_transfer_gpd", "barpsi_at_0"))
+            target_phase = str(context.params.get("phase_transfer_gpd", source_phase))
+            if target_phase != source_phase:
+                data = _rephase_measured_gpd(
+                    data,
+                    target_phase=target_phase,
+                    delta_momentum_gev=final_pz - initial_pz,
+                )
             if "gpd" in data.dims and context.params["gpd_component"] != "all":
                 data = data.at("gpd", context.params["gpd_component"])
                 data.array.attrs["gpd_component"] = context.params["gpd_component"]
             if "flavor" in data.dims and context.params["gpd_flavor"] != "all":
                 data = data.at("flavor", context.params["gpd_flavor"])
                 data.array.attrs["gpd_flavor"] = context.params["gpd_flavor"]
-            data.array.attrs["gpd_ft_semantics"] = "pr_q200_positive_z_backus_gilbert_reference"
+            data.array.attrs["gpd_ft_semantics"] = "positive_z_backus_gilbert"
+            data.array.attrs["phase_transfer_gpd"] = target_phase
         grid = context.params["quasi_y_ls"]
         x = (
             [float(v) for v in np.linspace(float(grid["start"]), float(grid["stop"]), int(grid["num"]))]
@@ -160,6 +191,8 @@ def run(context: ToolContext, session: LlmSession) -> None:
             input_imag_sign=int(context.params.get("input_imag_sign", 1)),
         )
         diagnostics["phase_convention"] = output.attrs["bg_phase"]
+        if str(context.manifest["metadata"]["target_observable"]).lower() == "gpd":
+            diagnostics["phase_transfer_gpd"] = str(output.attrs.get("phase_transfer_gpd", "barpsi_at_0"))
         directory = context.artifact_directory
         output.to_netcdf(directory / "output.nc")
         (directory / "diagnostics").mkdir(exist_ok=True)
