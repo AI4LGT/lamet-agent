@@ -88,27 +88,29 @@ def _time_window(value: dict) -> bool:
 # ruff: disable[E501]
 # fmt: off
 PARAM_RULES = (
-    Recommends("", "analysis_method", physics="Selects the primary correlator-analysis output: existing nonlinear least-squares or Lanczos, or the direct nucleon GPD ratio-to-amplitude decomposition.", default="lsqfit"),
-    Value("analysis_method", Literal["lsqfit", "lanczos", "gpd_decomposition"], physics="'lsqfit' fits authored correlator models; 'lanczos' extracts through the Lanczos algorithm; 'gpd_decomposition' forms the nucleon GPD ratio, plateau, 16x8 amplitude decomposition, and H/E output from packed or separated three_point descriptor records."),
-    Recommends("gpd_decomposition", "tsep", default=10, physics="The source-sink separation shared by the packed raw GPD three-point descriptors."),
-    Depends("gpd_decomposition", "tsep", physics="The packed raw three-point tau grid must end at tsep."),
+    Recommends("", "analysis_method", physics="Selects the primary correlator-analysis output: existing nonlinear least-squares or Lanczos, or the direct unpolarized nucleon GPD ratio-to-amplitude decomposition.", default="lsqfit"),
+    Value("analysis_method", Literal["lsqfit", "lanczos", "gpd_decomposition"], physics="'lsqfit' fits authored correlator models; 'lanczos' extracts through the Lanczos algorithm; 'gpd_decomposition' is the Q200 unpolarized vector-current H/E ratio and plateau decomposition at xi=0, using packed or separated three_point records."),
+    Recommends("gpd_decomposition", "tsep", default=10, physics="Source-sink separation for the direct ratio-plus-plateau estimator; the fit-based GPD path takes it from pt3_windows."),
+    Depends("gpd_decomposition", "tsep", physics="The direct estimator's three-point tau grid must end at tsep."),
     Value("gpd_decomposition.tsep", int, physics="Positive source-sink separation in lattice units.", validator=_positive),
-    Recommends("gpd_decomposition", "tau_cut", default=3, physics="Symmetric plateau cut; average over tau in [tau_cut, tsep-tau_cut]."),
+    Recommends("gpd_decomposition", "tau_cut", default=3, physics="Symmetric cut for the direct plateau estimator; the fit-based GPD path takes it from pt3_windows."),
     Depends("gpd_decomposition", "tau_cut", physics="A plateau window is required for the ratio average."),
     Value("gpd_decomposition.tau_cut", int, physics="Nonnegative plateau cut leaving at least two insertion times.", validator=_nonnegative),
-    Depends("gpd_decomposition", "nucleon_mass_lattice", physics="Kinematic coefficients require the nucleon mass."),
-    Value("gpd_decomposition.nucleon_mass_lattice", (int, float), physics="Positive nucleon mass in lattice units.", validator=_positive),
-    Recommends("gpd_decomposition", "flavors", default=["u-d", "u+d"], physics="Flavor combinations to publish."),
-    Value("gpd_decomposition.flavors", list, physics="Nonempty unique subset of u-d and u+d.", validator=lambda value: bool(value) and len(set(value)) == len(value) and all(item in ("u-d", "u+d") for item in value)),
-    Recommends("gpd_decomposition", "i_phase_correction", default=False, physics="Apply the MEs.py oper phase to its listed projector/gamma channels."),
-    Value("gpd_decomposition.i_phase_correction", bool, physics="Whether to apply the listed i phase correction."),
-    Recommends("gpd_decomposition", "amplitude_phase", default=True, physics="Apply phase.py amplitude conjugation and momentum-transfer phase before direction/case averaging."),
-    Value("gpd_decomposition.amplitude_phase", bool, physics="Whether to apply the phase.py amplitude convention."),
-    Recommends("gpd_decomposition", "he_definition", default="lorentz_invariant", physics="H/E combination convention from HE.py."),
-    Value("gpd_decomposition.he_definition", Literal["lorentz_invariant", "standard"], physics="H/E combination convention."),
+    Recommends("gpd_decomposition", "decompose_gpd", default=None, physics="The direct and fit-based GPD paths share the same unpolarized H/E conventions and mass input; flat fields remain accepted for older manifests."),
+    Value("gpd_decomposition.decompose_gpd", dict, physics="Shared unpolarized vector H/E options: nucleon_mass_lattice and optional flavors, i_phase_correction, amplitude_phase, and he_definition."),
+    Recommends("gpd_decomposition", "nucleon_mass_lattice", default=None, physics="Legacy flat alias for decompose_gpd.nucleon_mass_lattice; retained for existing manifests."),
+    Value("gpd_decomposition.nucleon_mass_lattice", (int, float, type(None)), physics="Legacy flat alias: positive nucleon mass in lattice units.", validator=lambda value: value is None or _positive(value)),
+    Recommends("gpd_decomposition", "flavors", default=None, physics="Legacy flat alias for decompose_gpd.flavors; retained for existing manifests."),
+    Value("gpd_decomposition.flavors", (list, type(None)), physics="Legacy flat alias: nonempty unique subset of u-d and u+d.", validator=lambda value: value is None or (bool(value) and len(set(value)) == len(value) and all(item in ("u-d", "u+d") for item in value))),
+    Recommends("gpd_decomposition", "i_phase_correction", default=None, physics="Legacy flat alias for decompose_gpd.i_phase_correction; retained for existing manifests."),
+    Value("gpd_decomposition.i_phase_correction", (bool, type(None)), physics="Legacy flat alias for the listed i phase correction."),
+    Recommends("gpd_decomposition", "amplitude_phase", default=None, physics="Legacy flat alias for decompose_gpd.amplitude_phase; retained for existing manifests."),
+    Value("gpd_decomposition.amplitude_phase", (bool, type(None)), physics="Legacy flat alias for the phase.py amplitude convention."),
+    Recommends("gpd_decomposition", "he_definition", default=None, physics="Legacy flat alias for decompose_gpd.he_definition; retained for existing manifests."),
+    Value("gpd_decomposition.he_definition", (str, type(None)), physics="Legacy flat alias: H/E combination convention.", validator=lambda value: value is None or value in ("lorentz_invariant", "standard")),
     Recommends("lsqfit", "qda_window", physics="An explicit independent source window is optional.", default=None),
-    Recommends("lsqfit", "decompose_gpd", physics="Optionally decompose aligned nucleon GPD projected matrix elements after the NonBreit joint fit.", default=None),
-    Value("lsqfit.decompose_gpd", dict, physics="Q200 H/E options: nucleon_mass_lattice and optional flavors, i_phase_correction, amplitude_phase and he_definition."),
+    Recommends("lsqfit", "decompose_gpd", physics="Optionally decompose aligned unpolarized nucleon GPD projected matrix elements after the NonBreit joint fit; uses the same H/E option object as the direct estimator.", default=None),
+    Value("lsqfit.decompose_gpd", dict, physics="Shared unpolarized vector H/E options: nucleon_mass_lattice and optional flavors, i_phase_correction, amplitude_phase, and he_definition."),
     Recommends("lsqfit", "qda_windows_by_z", physics="Optional static coordinate-specific source windows override qda_window for native TMD axial fits.", default={}),
     Recommends("lsqfit", "t_energy_source", physics="Energy convention used only to record the invariant momentum transfer for GPD and NonBreit outputs.", default="fit"),
     Value("lsqfit.t_energy_source", Literal["fit", "pion_dispersion"], physics="Use ground-state energies at the smallest fitted |z|, or the pion dispersion relation with the ensemble pion mass and the full initial and final three-momenta."),
@@ -199,33 +201,44 @@ INPUT_RULES = (
 
 
 def check_method_family(context: CheckContext) -> Issue | None:
-    if context.params["analysis_method"] == "gpd_decomposition":
-        tsep, tau_cut = context.params["tsep"], context.params["tau_cut"]
+    params = context.params
+    method = params["analysis_method"]
+    gpd = params.get("decompose_gpd")
+    if method == "gpd_decomposition":
+        tsep, tau_cut = params["tsep"], params["tau_cut"]
+        if params.get("component") != "both":
+            return Issue("component", "must be 'both'", "The Q200 H/E decomposition uses the complete complex projected matrix elements.")
         if tsep - 2 * tau_cut < 1:
             return Issue(
                 "tau_cut",
                 "leaves fewer than two insertion times",
                 "The plateau includes tau_cut through tsep-tau_cut.",
             )
+        if gpd is None and params.get("nucleon_mass_lattice") is None:
+            return Issue("decompose_gpd", "is required", "Specify the shared unpolarized H/E conventions and nucleon mass.")
+        if gpd is not None and any(
+            params.get(key) is not None
+            for key in ("nucleon_mass_lattice", "flavors", "i_phase_correction", "amplitude_phase", "he_definition")
+        ):
+            return Issue("decompose_gpd", "cannot be combined with legacy flat H/E fields", "Use the shared nested H/E options or the legacy flat fields, not both.")
+    if method not in {"gpd_decomposition", "lsqfit"}:
         return None
-    if context.params["analysis_method"] != "lsqfit":
-        return None
-    try:
-        scope = parse_fit_scope(context.params["fit_scope"])
-    except (TypeError, ValueError) as exc:
-        return Issue(
-            "fit_scope",
-            str(exc),
-            "The ordered scope pipeline must identify compatible joint and chained likelihoods.",
-        )
-    nstate = context.params.get("nstate")
-    if isinstance(nstate, dict) and set(nstate) != scope.atom_set:
-        return Issue(
-            "nstate",
-            "keys must match the correlator atoms in fit_scope",
-            "Each atom such as 2pt or 3pt_over_2pt needs its own nstate list; joint stage strings are not keys.",
-        )
-    gpd = context.params.get("decompose_gpd")
+    if method == "lsqfit":
+        try:
+            scope = parse_fit_scope(params["fit_scope"])
+        except (TypeError, ValueError) as exc:
+            return Issue(
+                "fit_scope",
+                str(exc),
+                "The ordered scope pipeline must identify compatible joint and chained likelihoods.",
+            )
+        nstate = params.get("nstate")
+        if isinstance(nstate, dict) and set(nstate) != scope.atom_set:
+            return Issue(
+                "nstate",
+                "keys must match the correlator atoms in fit_scope",
+                "Each atom such as 2pt or 3pt_over_2pt needs its own nstate list; joint stage strings are not keys.",
+            )
     if gpd is not None:
         if not isinstance(gpd, dict):
             return Issue("decompose_gpd", "must be an object", "Specify the nucleon mass and optional H/E conventions.")
@@ -240,7 +253,9 @@ def check_method_family(context: CheckContext) -> Issue | None:
             return Issue(
                 "decompose_gpd", "contains invalid H/E options", "Provide a positive mass and valid phases and flavors."
             )
-        params = context.params
+    if method == "gpd_decomposition":
+        return None
+    if gpd is not None:
         pt3 = params.get("pt3_windows") or []
         pt2 = params.get("pt2_windows") or []
         tseps = {int(tsep) for window in pt3 for tsep in window["tsep_ls"]}

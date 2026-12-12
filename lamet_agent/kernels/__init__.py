@@ -72,6 +72,8 @@ def matching_kernel_id(
     scheme = str(scheme).strip().lower()
     order = str(order).strip().lower()
     resummation = str(resummation).strip().lower()
+    if observable == "gpd" and str(attrs.get("polarization", "unpolarized")).strip().lower() != "unpolarized":
+        raise ValueError("available GPD matching kernels support unpolarized vector data only")
     if (
         observable == "gpd"
         and parton == "quark"

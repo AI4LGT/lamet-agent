@@ -188,13 +188,16 @@ def test_opt_in_gpd_workflow_publishes_physical_z_and_shared_samples(tmp_path, m
     context = SimpleNamespace(
         params={
             "analysis_method": "gpd_decomposition",
+            "component": "both",
             "tsep": tsep,
             "tau_cut": 2,
-            "nucleon_mass_lattice": 0.5,
-            "flavors": ["u-d"],
-            "i_phase_correction": True,
-            "amplitude_phase": True,
-            "he_definition": "lorentz_invariant",
+            "decompose_gpd": {
+                "nucleon_mass_lattice": 0.5,
+                "flavors": ["u-d"],
+                "i_phase_correction": True,
+                "amplitude_phase": True,
+                "he_definition": "lorentz_invariant",
+            },
         },
         manifest={"metadata": {"resample_mode": "bootstrap", "sample_error_mode": "covariance", "parton": "quark"}},
         state=state,

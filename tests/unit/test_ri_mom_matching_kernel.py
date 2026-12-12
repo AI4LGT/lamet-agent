@@ -44,6 +44,13 @@ def test_resolver_selects_ri_mom_kernel_from_scheme():
     assert matching_kernel_id(_attrs(), order="nlo") == KERNEL_ID
 
 
+@pytest.mark.parametrize("scheme", ["ri_mom", "hybrid"])
+@pytest.mark.parametrize("polarization", ["helicity", "transversity"])
+def test_resolver_rejects_unsupported_polarized_gpd_kernels(scheme, polarization):
+    with pytest.raises(ValueError, match="unpolarized vector data only"):
+        matching_kernel_id(_attrs(renormalization_scheme=scheme, polarization=polarization), order="nlo")
+
+
 @pytest.mark.parametrize(("order", "resummation"), [("nnlo", ""), ("nlo", "rgr")])
 def test_resolver_rejects_unsupported_ri_mom_order_and_resummation(order, resummation):
     with pytest.raises(ValueError, match="RI/MOM GPD matching supports"):

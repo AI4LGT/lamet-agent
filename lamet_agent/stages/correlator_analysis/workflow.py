@@ -146,6 +146,18 @@ def run(context: ToolContext, session: LlmSession) -> None:
             raise ValueError("Q200 requires three-point inputs")
         if any(str(item.attrs.get("gfix", "gi")).lower() != "gi" for item in three):
             raise ValueError("Q200 requires gauge-invariant correlators")
+        if any(str(item.attrs.get("polarization", "unpolarized")).lower() != "unpolarized" for item in three):
+            raise ValueError("Q200 H/E decomposition supports only unpolarized vector GPD inputs")
+        if any(
+            item.attrs.get("kernel_operator") is not None
+            and str(item.attrs["kernel_operator"]).lower() != "gt"
+            for item in three
+        ):
+            raise ValueError("Q200 H/E decomposition supports only the gamma-t operator")
+        if (str(context.manifest["metadata"].get("parton", "quark")).lower() != "quark"
+                or any(item.attrs.get("parton") is not None and str(item.attrs["parton"]).lower() != "quark"
+                       for item in three)):
+            raise ValueError("Q200 H/E decomposition supports only quark GPDs")
         cases = sorted({int(item.attrs["gpd_case"]) for item in three})
         kinematic_keys = ("source_momentum", "sink_momentum")
         anchor = next(item for item in three if int(item.attrs["gpd_case"]) == cases[0])
@@ -174,7 +186,7 @@ def run(context: ToolContext, session: LlmSession) -> None:
             tsep, = window["tsep_ls"]
             tau_cut = int(window["tau_cut"])
         else:
-            tau_cut, tsep = int(gpd_settings["tau_cut"]), int(gpd_settings["tsep"])
+            tau_cut, tsep = int(context.params["tau_cut"]), int(context.params["tsep"])
         lattice_spacing_fm = float(three[0].ensemble.a_s)
         spatial_extent = int(three[0].ensemble.L_s)
         tau = physics.plateau_window(tsep, tau_cut)

@@ -13,8 +13,14 @@ from . import physics
 
 
 def decomposition_settings(params):
-    if params.get("analysis_method") == "gpd_decomposition":
-        return params
+    if params.get("analysis_method") == "gpd_decomposition" and params.get("decompose_gpd") is None:
+        return {
+            key: params[key]
+            for key in (
+                "nucleon_mass_lattice", "flavors", "i_phase_correction", "amplitude_phase", "he_definition"
+            )
+            if params.get(key) is not None
+        }
     return params.get("decompose_gpd")
 
 
@@ -35,6 +41,9 @@ def gpd_two_points(two, case, source, sink):
 def gpd_three_points(records, tsep, z_coords):
     """Return sample, channel, flavor, direction, tau, z."""
     for record in records:
+        if (record.attrs.get("current_operator") is not None
+                and str(record.attrs["current_operator"]).lower() != str(record.attrs.get("gamma", "")).lower()):
+            raise ValueError(f"Q200 current_operator and gamma selectors disagree on {record.name}")
         if (list(record.coords["tau"]) != list(range(tsep + 1)) or list(record.coords["z"]) != z_coords
                 or record.attrs.get("source_sink_separation") != tsep):
             raise ValueError(f"inconsistent tau, z or tsep on {record.name}")

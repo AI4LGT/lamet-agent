@@ -674,6 +674,18 @@ Unpack the eight-case `data_proton_gpd_gi/` package at the repository root.
 The [companion descriptor](examples/proton_gpd_gi_correlators.json) selects its
 HDF5 records and reads the ordered configuration IDs from the local metadata.
 
+The named `gpd_decomposition` correlator method is narrower: it extracts
+unpolarized vector quark `H` and `E` at `xi=0` from the fixed Q200 channel
+basis. Fourier can carry `helicity` and `transversity` GPD polarization tags,
+but the current GPD matching kernels are unpolarized vector kernels, so those
+tags are rejected before matching. This method does not implement helicity or
+transversity GPD decompositions. Generic `lsqfit`
+can fit their operator matrix elements, but producing named helicity or
+transversity GPDs requires separate axial or tensor decompositions and matching
+kernels. Both GPD methods use the same `decompose_gpd` H/E settings; spectral
+fit controls (`nstate`, `fit_scope`, and fit windows) apply only to `lsqfit`,
+while the direct ratio-plus-plateau method uses its own `tsep` and `tau_cut`.
+
 ```sh
 lamet-agent validate examples/proton_gpd_gi_manifest.json
 lamet-agent run examples/proton_gpd_gi_manifest.json --offline --progress stage
