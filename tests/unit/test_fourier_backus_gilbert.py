@@ -173,7 +173,6 @@ def test_gpd_bg_plot_uses_shared_kinematic_label(tmp_path, monkeypatch):
             "sink_momentum": json.dumps([0, 0, 3]),
             "momentum_gev": 2.5 * ensemble.k_s,
             "phase_transfer_gpd": "barpsi_at_0",
-            "xi": 0.2,
             "t_gev2": t_gev2,
             "target_observable": "gpd",
             "source_component": "both",

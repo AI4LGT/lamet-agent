@@ -89,7 +89,9 @@ def test_measured_signed_z_gpd_is_rephased_before_the_requested_label_is_written
         {"z": z.tolist()},
         attrs={"phase_transfer_gpd": source_phase},
     )
+    data.array = data.array.assign_coords(resample=[11, 23])
     result = _rephase_measured_gpd(data, target_phase=target_phase, delta_momentum_gev=0.4)
+    np.testing.assert_array_equal(result.array.coords["resample"], [11, 23])
     expected_phase = np.exp(phase_delta * 1j * z / HBAR_C_GEV_FM)
     np.testing.assert_allclose(result.values, np.asarray(data.values) * expected_phase)
     assert result.attrs["phase_transfer_gpd"] == target_phase

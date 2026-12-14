@@ -15,6 +15,7 @@ from lamet_agent.parallel import FitNumericalError
 from lamet_agent.ui import warning
 from lamet_agent.stages._reporting import kinematic_series_label
 from lamet_agent.stages.fourier_transform._inspection import (
+    _derive_xi,
     _momentum_vector,
     _rephase_measured_gpd,
     run as inspect,
@@ -141,11 +142,10 @@ def run(context: ToolContext, session: LlmSession) -> None:
             sink_momentum = _momentum_vector(data, "sink_momentum")
             initial_pz = float(source_momentum[2] * data.ensemble.k_s)
             final_pz = float(sink_momentum[2] * data.ensemble.k_s)
-            average_pz = (
-                float(data.attrs["momentum_gev"])
-                if initial_pz == final_pz
-                else 0.5 * (initial_pz + final_pz)
-            )
+            if initial_pz == final_pz:
+                # Q200 records the longitudinal boost using the original analysis units.
+                initial_pz = final_pz = float(data.attrs.get("Pz_gev", initial_pz))
+            average_pz = 0.5 * (initial_pz + final_pz)
             data.array.attrs.update(
                 {
                     "momentum_gev": average_pz,
@@ -153,6 +153,7 @@ def run(context: ToolContext, session: LlmSession) -> None:
                     "initial_momentum_gev": initial_pz,
                     "final_momentum_gev": final_pz,
                     "delta_momentum_gev": final_pz - initial_pz,
+                    "xi": _derive_xi(final_pz, initial_pz),
                 }
             )
             source_phase = str(data.attrs.get("phase_transfer_gpd", "barpsi_at_0"))

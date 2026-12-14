@@ -130,19 +130,10 @@ def _rephase_measured_gpd(data: Any, *, target_phase: str, delta_momentum_gev: f
     shape[z_axis] = z.size
     phase_delta = shifts[target_phase] - shifts[source_phase]
     phase = np.exp(1j * phase_delta * z / HBAR_C_GEV_FM).reshape(shape)
-    attrs = dict(data.attrs)
-    attrs["phase_transfer_gpd"] = target_phase
-    from lamet_agent.data import EnsembleData
-
-    return EnsembleData(
-        data.ensemble,
-        data.resample,
-        [np.asarray(sample) * phase for sample in data.values],
-        data.dims,
-        data.coords,
-        attrs=attrs,
-        name=data.name,
-    )
+    result = data.copy(deep=False)
+    result.array = data.array.copy(data=np.asarray(data.values) * phase)
+    result.array.attrs["phase_transfer_gpd"] = target_phase
+    return result
 
 
 def _gpd_signed_pair(

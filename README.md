@@ -686,6 +686,16 @@ kernels. Both GPD methods use the same `decompose_gpd` H/E settings; spectral
 fit controls (`nstate`, `fit_scope`, and fit windows) apply only to `lsqfit`,
 while the direct ratio-plus-plateau method uses its own `tsep` and `tau_cut`.
 
+For the joint NonBreit fit, `pt2_windows_by_state` can supply paired initial
+and final windows in place of the shared candidates. `tune_z_values` selects
+the separations used to rank candidates. The selected fit runs on every
+measured separation. Q200 uses `nucleon_mass_lattice` for the dispersion
+relation in both estimators.
+
+For archived runs, check that the input descriptor describes the bare
+three-point data. Set `mu_r_lattice` and `pz_r_lattice` on the RI/MOM
+`external_factor` job. Matching reads both scales from the quasi distribution.
+
 ```sh
 lamet-agent validate examples/proton_gpd_gi_manifest.json
 lamet-agent run examples/proton_gpd_gi_manifest.json --offline --progress stage
