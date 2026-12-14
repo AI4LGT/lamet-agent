@@ -165,12 +165,12 @@ def run(context: ToolContext, session: LlmSession) -> None:
         if anchor_source[2] != anchor_sink[2] or anchor_sink[2] <= 0:
             raise ValueError("Q200 decomposition requires a positive-boost first case with xi=0")
         if joint_fit:
-            candidate_specs = list(product(
+            candidate_specs = product(
                 nstate_combinations(context.params["nstate"], context.params["fit_scope"]),
                 context.params["prior_width"],
-                context.params["pt2_windows"],
+                context.params.get("pt2_windows_by_state") or context.params["pt2_windows"],
                 context.params["pt3_windows"],
-            ))
+            )
             fit_candidates = [
                 {
                     "id": f"gpd_{index + 1:03d}",
@@ -228,18 +228,20 @@ def run(context: ToolContext, session: LlmSession) -> None:
             complex_3pt = gpd_three_points(case_records, tsep, z_coords)[:, :, flavor_indices]
             if any(list(item.coords["t"][:tsep + 1]) != list(range(tsep + 1)) for item in (source_2pt, sink_2pt)):
                 raise ValueError(f"case {case} requires two-point times 0..tsep")
-            factor = physics.ratio_factor(np.asarray(source_2pt.values).real, np.asarray(sink_2pt.values).real, tsep)
-            raw_ratios = complex_3pt * factor[:, None, None, None, :, None]
-            ratios = physics.apply_i_phase(raw_ratios, channel_axis=1) if phase_applied else raw_ratios
             if joint_fit:
+                tune_z = context.params.get("tune_z_values") or z_coords
+                tune_3pt = complex_3pt[..., [z_coords.index(z) for z in tune_z]]
                 for candidate in fit_candidates:
                     _, metrics = fit_projected_gpd(
-                        context, source_2pt, sink_2pt, reference, complex_3pt, z_coords, tsep,
+                        context, source_2pt, sink_2pt, reference, tune_3pt, tune_z, tsep,
                         int(candidate["pt3_window"]["tau_cut"]), pt2_window=candidate["pt2_window"],
                         n_states=candidate["nstate"], prior_width=candidate["prior_width"], fit_samples=False,
                     )
                     candidate["metrics"].extend(metrics)
             else:
+                factor = physics.ratio_factor(np.asarray(source_2pt.values).real, np.asarray(sink_2pt.values).real, tsep)
+                raw_ratios = complex_3pt * factor[:, None, None, None, :, None]
+                ratios = physics.apply_i_phase(raw_ratios, channel_axis=1) if phase_applied else raw_ratios
                 unphased = physics.plateau_average(raw_ratios, tau, resample_mode)
                 projected = physics.plateau_average(ratios, tau, resample_mode) if phase_applied else unphased
                 projected_by_case[case] = (unphased, projected)
@@ -266,25 +268,16 @@ def run(context: ToolContext, session: LlmSession) -> None:
             amplitude_ranks.append(rank)
             coefficients_by_case[case] = coefficients
         if joint_fit:
-            selectable = []
             for candidate in fit_candidates:
-                metrics = candidate["metrics"]
-                selectable.append({
-                    "id": candidate["id"],
-                    "nstate": candidate["nstate"],
-                    "prior_width": candidate["prior_width"],
-                    "pt2_window": candidate["pt2_window"],
-                    "pt3_window": candidate["pt3_window"],
-                    "feasible_at_all_tune_z": True,
-                    "numerical_failure": False,
+                metrics = candidate.pop("metrics")
+                candidate.update({
                     "min_Q": min(item["min_Q"] for item in metrics),
                     "worst_chi2_dof": max(item["max_chi2_dof"] for item in metrics),
                     "n_data": min(item["n_data"] for item in metrics),
                     "n_params": max(item["n_params"] for item in metrics),
                 })
-            selected, fallback = select_tuned_candidate(selectable, q_min=float(context.params["q_min"]))
-            selected_candidate = next(item for item in fit_candidates if item["id"] == selected["id"])
-            tau_cut = int(selected_candidate["pt3_window"]["tau_cut"])
+            selected, fallback = select_tuned_candidate(fit_candidates, q_min=float(context.params["q_min"]))
+            tau_cut = int(selected["pt3_window"]["tau_cut"])
             tau = physics.plateau_window(tsep, tau_cut)
             for case in cases:
                 case_records = [item for item in three if int(item.attrs["gpd_case"]) == case]
@@ -305,8 +298,8 @@ def run(context: ToolContext, session: LlmSession) -> None:
                         plateau_quality.append(physics.constant_quality(component, resample_mode))
                 unphased, metrics = fit_projected_gpd(
                     context, source_2pt, sink_2pt, reference, complex_3pt, reference_z_coords, tsep, tau_cut,
-                    pt2_window=selected_candidate["pt2_window"], n_states=selected_candidate["nstate"],
-                    prior_width=selected_candidate["prior_width"], fit_samples=True,
+                    pt2_window=selected["pt2_window"], n_states=selected["nstate"],
+                    prior_width=selected["prior_width"], fit_samples=True,
                 )
                 fit_metrics.extend(metrics)
                 projected_by_case[case] = (
@@ -314,7 +307,8 @@ def run(context: ToolContext, session: LlmSession) -> None:
                     physics.apply_i_phase(unphased, channel_axis=1) if phase_applied else unphased,
                 )
             context.state["gpd_fit_selection"] = {
-                "candidate_count": len(selectable),
+                "candidate_count": len(fit_candidates),
+                "tune_z_values": tune_z,
                 "selected_candidate_id": selected["id"],
                 "fallback_no_q_passing": fallback,
                 "parameters": {
@@ -351,7 +345,7 @@ def run(context: ToolContext, session: LlmSession) -> None:
             for case_index, unphased in enumerate(unphased_matrix_elements):
                 if apply_i_phase:
                     unphased = physics.apply_i_phase(unphased, channel_axis=-1)
-                coefficients = physics.coefficient_matrix(kinematics[cases[case_index]])
+                coefficients = coefficients_by_case[cases[case_index]]
                 phase_amplitudes.append(physics.decompose(unphased, coefficients))
             phase_amplitudes = np.stack(phase_amplitudes, axis=1)
             local = phase_amplitudes[:, :, :, :, z0_index, :][..., list(physics.H_E_AMPLITUDES)]
@@ -398,9 +392,9 @@ def run(context: ToolContext, session: LlmSession) -> None:
             "t_energy_source": "nucleon_dispersion",
             "initial_momentum": json.dumps(list(anchor_source)),
             "final_momentum": json.dumps(list(anchor_sink)),
-            "initial_momentum_gev": float(anchor_source[2] * base.ensemble.k_s),
-            "final_momentum_gev": float(anchor_sink[2] * base.ensemble.k_s),
-            "momentum_gev": float(kinematics[cases[0]]["P3"]),
+            "initial_momentum_gev": anchor_kin["P3"],
+            "final_momentum_gev": anchor_kin["P3"],
+            "momentum_gev": anchor_kin["P3"],
             "phase_momentum_source": "ensemble_discrete_momentum",
             "phase_transfer_gpd": "barpsi_at_0",
             "phase_convention": "Q200 direction and case averaging",

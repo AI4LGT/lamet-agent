@@ -261,7 +261,7 @@ def check_method_family(context: CheckContext) -> Issue | None:
         tseps = {int(tsep) for window in pt3 for tsep in window["tsep_ls"]}
         if (params.get("fitting_form") != "NonBreit" or scope.stages != (("2pt", "3pt_over_2pt"),)
                 or set(nstate or {}) != {"2pt", "3pt_over_2pt"} or params.get("model_average")
-                or params.get("component") != "both" or not pt2 or not pt3 or params.get("pt2_windows_by_state")
+                or params.get("component") != "both" or not pt2 or not pt3
                 or len(tseps) != 1 or any(len(window["tsep_ls"]) != 1 for window in pt3)):
             return Issue(
                 "decompose_gpd", "requires same-tsep NonBreit joint 2pt+3pt_over_2pt candidates with both components",

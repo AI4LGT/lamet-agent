@@ -136,6 +136,8 @@ def test_q200_cli(tmp_path, monkeypatch, archived_plan, joint_fit, legacy_bootst
     document["metadata"]["workers"] = 1
     if joint_fit:
         document["metadata"]["samples"] = 8
+        pair = {"initial": {"tmin": 3, "tmax": 10}, "final": {"tmin": 4, "tmax": 10}}
+        document["stages"]["correlator_analysis"]["jobs"][0]["pt2_windows_by_state"] = [pair]
     agent_review = not archived_plan and not joint_fit
     if agent_review:
         fourier_jobs = document["stages"]["fourier_transform"]["jobs"]
@@ -207,6 +209,8 @@ def test_q200_cli(tmp_path, monkeypatch, archived_plan, joint_fit, legacy_bootst
         assert bare.attrs["gpd_matrix_element_method"] == "nonbreit_joint_fit"
         summary = json.loads((output / "artifacts/01_correlator_analysis/q200_bare/summary.json").read_text())
         assert summary["diagnostics"]["joint_fit_count"] == 32
+        assert summary["decisions"]["fit_candidate"]["parameters"]["pt2_window"] == pair
+        assert summary["decisions"]["fit_candidate"]["tune_z_values"] == [2, 4, 8]
     elif not archived_plan:
         tail, tail_matched = (datasets[job] for job in ("q200_tail", "q200_match_tail"))
         for item in (tail, tail_matched):

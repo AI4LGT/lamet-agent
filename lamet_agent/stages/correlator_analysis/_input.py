@@ -646,7 +646,9 @@ def prepare_resampling_groups(document: dict[str, Any], root: Path) -> dict[str,
             sources.append((path, record))
         state_windows = params.get("pt2_windows_by_state")
         if state_windows:
-            three = next(record for _, record in sources if record["correlator_type"] == "three_point")
+            initial_momenta = {
+                tuple(record["source_momentum"]) for _, record in sources if record["correlator_type"] == "three_point"
+            }
         for path, record in sources:
             group = record.get("selectors", {}).get("resample_group")
             if group is None:
@@ -697,7 +699,7 @@ def prepare_resampling_groups(document: dict[str, Any], root: Path) -> dict[str,
                 identities = groups[group]["canonical_configuration_ids"]
             fit_params = params
             if state_windows and record["correlator_type"] == "two_point":
-                state = "initial" if record["sink_momentum"] == three["source_momentum"] else "final"
+                state = "initial" if tuple(record["sink_momentum"]) in initial_momenta else "final"
                 fit_params = {**params, "pt2_windows": [pair[state] for pair in state_windows]}
             finite = _finite_fit_configurations(data, fit_params)
             masks[group] &= finite

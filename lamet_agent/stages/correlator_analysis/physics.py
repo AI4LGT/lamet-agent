@@ -2057,7 +2057,7 @@ def constant_quality(samples: np.ndarray, mode: ResampleMode) -> tuple[float | N
     center = contrasts.mean(axis=0)
     variance, axes = np.linalg.eigh(sample_covariance(contrasts, mode))
     tolerance = 1e-12 * max(1.0, float(np.max(np.abs(samples))))
-    keep = variance > max(tolerance**2, variance[-1] * 1e-12)
+    keep = variance > max(tolerance**2, variance.max(initial=0.0) * 1e-12)
     dof = int(np.count_nonzero(keep))
     rotated = axes.T @ center
     incompatible = bool(np.linalg.norm(rotated[~keep]) > tolerance)

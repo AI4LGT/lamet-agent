@@ -271,6 +271,8 @@ def test_opt_in_gpd_workflow_publishes_physical_z_and_shared_samples(tmp_path, m
 
     def fake_fit(_context, _source, _sink, _template, values, _z_coords, _tsep, tau_cut, *,
                  pt2_window, n_states, prior_width, fit_samples):
+        assert _z_coords == (z_grid if fit_samples else _context.params.get("tune_z_values", z_grid))
+        assert values.shape[-1] == len(_z_coords)
         fit_calls.append((fit_samples, n_states, prior_width, pt2_window, tau_cut))
         fitted = np.full((*values.shape[:4], values.shape[-1]), prior_width + pt2_window["tmin"] + tau_cut,
                          dtype=complex)
@@ -296,6 +298,7 @@ def test_opt_in_gpd_workflow_publishes_physical_z_and_shared_samples(tmp_path, m
 
     fit_calls.clear()
     context.finished = None
+    context.params["tune_z_values"] = [4, 2]
     context.params["nstate"] = {"2pt": [1, 2], "3pt_over_2pt": [1]}
     context.params["prior_width"] = [0.5, 1.0]
     context.params["pt2_windows"] = [{"tmin": 0, "tmax": 8}, {"tmin": 1, "tmax": 8}]
@@ -305,6 +308,7 @@ def test_opt_in_gpd_workflow_publishes_physical_z_and_shared_samples(tmp_path, m
     workflow.run(context, session=None)
     multiple_fit, multiple_summary = context.finished
     assert context.state["gpd_fit_selection"]["candidate_count"] == 16
+    assert context.state["gpd_fit_selection"]["tune_z_values"] == [4, 2]
     assert [call[0] for call in fit_calls].count(False) == 16 * 8
     replica_calls = [call for call in fit_calls if call[0]]
     assert len(replica_calls) == 8
@@ -333,6 +337,7 @@ def test_q200_identifiability_and_singular_constant_diagnostic():
         np.testing.assert_array_equal(identifiable, expected)
     common = np.random.default_rng(23).normal(0, 0.01, (64, 1))
     constant = np.broadcast_to(common, (64, 7))
+    assert physics.constant_quality(common, "bootstrap") == (None, 0, False)
     assert physics.constant_quality(constant, "bootstrap") == (None, 0, False)
     assert physics.constant_quality(constant + np.arange(7) * 0.1, "bootstrap") == (None, 0, True)
 

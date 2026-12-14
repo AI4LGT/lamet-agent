@@ -87,7 +87,9 @@ def fit_projected_gpd(
 
     params = context.params
     two = {"initial": source, "final": sink}
-    scale = _automatic_correlator_rescale(two, [pt2_window])["correlator_rescale"]
+    pair = pt2_window if "initial" in pt2_window else None
+    initial = pt2_window.get("initial", pt2_window)
+    scale = _automatic_correlator_rescale(two, list(pair.values()) if pair else [initial])["correlator_rescale"]
     shape = values.shape
     fitted = np.empty((*shape[:4], shape[-1]), dtype=complex) if fit_samples else None
     diagnostics = []
@@ -101,7 +103,8 @@ def fit_projected_gpd(
         three.array = three.array.assign_coords(resample=template.array.coords["resample"])
         result, metrics = physics.fit_matrix_element_samples(
             {**two, "three": three}, fitting_form=params["fitting_form"], fit_scope=params["fit_scope"],
-            components="both", tmin=pt2_window["tmin"], tmax=pt2_window["tmax"], tsep_values=[tsep],
+            components=params["component"], tmin=initial["tmin"], tmax=initial["tmax"],
+            pt2_windows_by_state=pair, tsep_values=[tsep],
             tau_min=tau_cut, n_states=n_states,
             prior_width=prior_width, correlator_rescale=scale, svdcut=params["svdcut"],
             posterior_prior_error_scale=params["posterior_prior_error_scale"],

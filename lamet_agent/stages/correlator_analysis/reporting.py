@@ -84,10 +84,12 @@ The selected time window is applied to every production sample.
 
 
 _GPD_DECOMPOSITION_METHOD = r"""
-The nucleon GPD path forms a non-Breit two-point ratio from the projected
-three-point channels. The operator phase is applied to the samples used in
-both the symmetric plateau estimator and its quality diagnostics. The
-16-channel system is solved per replica, case, flavor, direction and z.
+The nucleon GPD path extracts projected matrix elements with a symmetric
+plateau or a joint NonBreit fit of two-point correlators and three-point
+ratios. The joint fit ranks candidates at the tuning separations and fits
+all measured separations with the selected parameters. The operator phase
+is applied before solving the 16-channel system per replica, case, flavor,
+direction and z.
 The selected H and E combinations must lie in each case's identifiable row
 space. The two directions and selected equivalent momentum cases are
 combined with the authored phases and positive-boost convention.
