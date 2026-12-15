@@ -23,7 +23,7 @@
 | `fourier_transform` | **S2** | Pion 使用 signed-z 和渐近尾部，Q200 使用 Backus–Gilbert |
 | `matching` | **有限** | 未极化 GI $\gamma^t$：有限斜度 hybrid NLO、零斜度 hybrid PDF 系数、Q200 RI/MOM NLO |
 | `extrapolation` | **S1** | 通用 $h_0(x)+\sum c_t(x)B_t$；固定 $(\xi,t)$，不能外推 $t/\xi$ |
-| data | **有限** | 有 Q200 proton GI descriptor/manifest 示例；覆盖范围不代表一般 GPD 数据集 |
+| data | **有限** | 有 pion GI 和 Q200 proton GI descriptor/manifest 示例；覆盖范围不代表一般 GPD 数据集 |
 
 > 这里的 S2 只表示“有代码路径但缺数据/端到端验证”，不表示 GPD matching 的物理完整性。
 
@@ -199,7 +199,7 @@ $$
 - 通用三点拟合对象的维度是 `["tsep","tau","z"]`；Q200 原始通道 descriptor 使用其专用布局，并在输入适配层归一化。
 - Q200 proton GI 有 descriptor 和 manifest；本地合成/离线工作流测试不替代真实生产数值验证。
 
-**Owner：** GPD analysis markdown **@DianjunZhao @faith1-lx**；一般 GPD 数据与多运动学覆盖仍需补充。
+**Owner：** GPD data **@Greyyy-HJC**；GPD analysis markdown **@DianjunZhao @faith1-lx**；通用 CA 代码没有单独 GPD owner。
 
 ### 3.4 最小验证
 
@@ -329,6 +329,7 @@ $$
 
 - `derive_conventions` 明确要求 `parton="quark"`；gluon GPD 不支持。
 - 已测正负 $z$ 及满足对称条件的 Q200 H/E 输入有各自的处理路径。`gpd_min_zmin_fm` 只控制渐近尾部拟合，BG 不使用它。
+- Q200 的 `q200_bg` 是 matching 引用的任务 ID。RI/MOM 已按 `conjugate=true` 对裸矩阵元取共轭；BG 的 `input_imag_sign=1` 保留重整化结果的虚部，正弦权重本身在 $x\geq0$ 取负号、在 $x<0$ 取正号。
 - 使用 partner 时，负半轴由相位变换后的目标分支共轭得到。这一约定不能直接外推为任意运动学下的 crossing 关系。
 - `xi` 和 $t$ 的约定见第 2 节；`xi` 的分子是 $p_i^z-p_f^z$。
 - GPD tail 只支持 pion/nucleon 类；kaon 会 raise。
@@ -477,7 +478,7 @@ $$
 | 工作 | 状态 | 代码/数据证据 | Owner |
 |---|---|---|---|
 | GPD analysis markdown | ✅ 本文 | `notes/gpd.md` | @DianjunZhao @faith1-lx |
-| GPD data | 有限 | Q200 proton GI descriptor 与 manifest；覆盖范围有限 | 一般数据覆盖待补充 |
+| GPD data | 有限 | pion GI 和 Q200 proton GI descriptor 与 manifest | @Greyyy-HJC |
 | CA 非前向 quark 3pt | S1 | 公共 NonBreit `lsqfit`；Q200 `decompose_gpd` 后处理 | 分析组 |
 | CA 多 $(\xi,t)$/双 flow | S3 | Q200 多通道单运动学已处理；一般多运动学仍缺 | 需扩展；TBD |
 | renorm external constant/ratio | S1（1D z） | `renormalization/_apply.py` | TBD；输出结构 @DianjunZhao |
