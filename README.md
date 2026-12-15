@@ -314,12 +314,13 @@ This selector does not upgrade the separate TMD hard factors or pipeline order c
 
 ### Fourier tail-fit minimum distance
 
-All Fourier tail-fit windows require an effective `zmin_fm >= 0.5` fm,
-including PDF, DA, GPD, and any TMD tail fit using the shared tail workflow.
+Fourier tail fits use an effective `zmin_fm >= 0.5` fm by default. For GPD
+tail fits, `gpd_min_zmin_fm` sets the lower bound in fm explicitly. It has
+no effect on Backus–Gilbert reconstruction, which uses measured points through `zmax`.
 The check applies after `tail_window_step_offset` shifts the lower boundary
 by measured physical z-grid intervals, including for systematic variants.
 Initial and retry recommendations use measured grid points satisfying this
-shifted bound. Exactly 0.5 fm is allowed; invalid authored ranges raise an error.
+shifted bound. Equality is allowed; invalid authored ranges raise an error.
 Each model/order must also have more measured real-valued observations than
 fit parameters: `N_z > N_parameters` for one fitted component, or
 `2*N_z > N_parameters` for a joint real/imaginary fit, with at least two
@@ -674,23 +675,21 @@ Unpack the eight-case `data_proton_gpd_gi/` package at the repository root.
 The [companion descriptor](examples/proton_gpd_gi_correlators.json) selects its
 HDF5 records and reads the ordered configuration IDs from the local metadata.
 
-The named `gpd_decomposition` correlator method is narrower: it extracts
-unpolarized vector quark `H` and `E` at `xi=0` from the fixed Q200 channel
-basis. Fourier can carry `helicity` and `transversity` GPD polarization tags,
-but the current GPD matching kernels are unpolarized vector kernels, so those
-tags are rejected before matching. This method does not implement helicity or
-transversity GPD decompositions. Generic `lsqfit`
-can fit their operator matrix elements, but producing named helicity or
-transversity GPDs requires separate axial or tensor decompositions and matching
-kernels. Both GPD methods use the same `decompose_gpd` H/E settings; spectral
-fit controls (`nstate`, `fit_scope`, and fit windows) apply only to `lsqfit`,
-while the direct ratio-plus-plateau method uses its own `tsep` and `tau_cut`.
+Q200 obtains unpolarized vector quark `H` and `E` by decomposing the
+projected matrix elements from the ordinary `lsqfit` NonBreit joint fit.
+Fourier can carry `helicity` and `transversity` GPD polarization tags, but
+the current matching kernels are unpolarized vector kernels, so those tags are
+rejected before matching. Generic `lsqfit` can fit their operator matrix
+elements; named helicity or transversity GPDs require separate axial or tensor
+decompositions and matching kernels.
 
-For the joint NonBreit fit, `pt2_windows_by_state` can supply paired initial
-and final windows in place of the shared candidates. `tune_z_values` selects
-the separations used to rank candidates. The selected fit runs on every
-measured separation. Q200 uses `nucleon_mass_lattice` for the dispersion
-relation in both estimators.
+For NonBreit fits, `pt2_windows_non_forward` optionally supplies paired
+initial and final two-point windows in place of the shared `pt2_windows`
+candidates. `tune_z_values` selects the
+separations used to rank candidates; the selected fit runs on every measured
+separation. The H/E decomposition uses the `decompose_gpd` settings on the
+same fit workflow.
+Q200 uses `nucleon_mass_lattice` for the dispersion relation.
 
 For archived runs, check that the input descriptor describes the bare
 three-point data. Set `mu_r_lattice` and `pz_r_lattice` on the RI/MOM

@@ -146,6 +146,50 @@ fixed to one; neither `D00_re` nor any `D..._im` is an independent prior.
 NonBreit matrix indices are sink then source; only its spectral parameters
 carry `_i` / `_f` suffixes.
 
+### Q200 GPD decomposition
+
+The Q200 unpolarized vector `H` and `E` path uses the ordinary NonBreit
+`lsqfit` candidate scan and posterior. Set the `decompose_gpd` fit option;
+this retains the projected matrix-element samples and adds
+the H/E decomposition after candidate selection.
+
+For nonforward initial and final momenta, `pt2_windows_non_forward` is an
+optional list of paired candidates in the correlator fit settings. Each pair contains
+`initial` and `final` `{tmin,tmax}` windows. A nonempty list replaces the
+shared `pt2_windows` candidates for this job. Candidate
+tuning uses the configured `tune_z_values`; the selected candidate is then
+fit over the full measured z grid. All lanes combined into one H/E result
+must carry the same resampling identity so corresponding samples remain
+aligned.
+
+```json
+{
+  "analysis_method": "lsqfit",
+  "fitting_form": "NonBreit",
+  "fit_scope": ["2pt+3pt_over_2pt"],
+  "component": "both",
+  "pt2_windows": [{"tmin": 3, "tmax": 11}],
+  "pt2_windows_non_forward": [{
+    "initial": {"tmin": 3, "tmax": 11},
+    "final": {"tmin": 4, "tmax": 11}
+  }],
+  "pt3_windows": [{"tsep_ls": [10], "tau_cut": 2}],
+  "tune_z_values": [0, 2, 4],
+  "decompose_gpd": {
+    "nucleon_mass_lattice": 0.5,
+    "flavors": ["u-d"],
+    "i_phase_correction": true,
+    "amplitude_phase": false,
+    "he_definition": "lorentz_invariant"
+  }
+}
+```
+
+The H/E decomposition needs both real and imaginary matrix-element components
+and the full Q200 projector/current basis. The shared fit controls, authored
+priors, candidate ranking, and per-sample fit diagnostics remain those of
+the ordinary correlator workflow.
+
 ### Feynman–Hellmann (`FH`)
 
 `FH` uses `Breit`. Add these names to its shared spectral block:
@@ -563,11 +607,11 @@ Source: `_fit_factor_result` in
 
 ## Fourier tails
 
-Named Fourier-tail `priors` became Python-only after PR #31. The current
-manifest does not accept this field. Pass the mapping through the lower-level Python
-functions `scan_fourier_transform(..., priors=...)` or
-`fit_tail_parameters(..., priors=...)`. Manifest jobs still control
-posterior-derived widths through `scheme_scan.posterior_prior_error_scale`.
+Named Fourier-tail `priors` are accepted in asymptotic-analysis manifest defaults
+or jobs, and pass through to `scan_fourier_transform(..., priors=...)` and
+`fit_tail_parameters(..., priors=...)`. They override named base tail parameters;
+manifest jobs still control posterior-derived widths through
+`scheme_scan.posterior_prior_error_scale`.
 [Fourier manifest contract](../lamet_agent/stages/fourier_transform/contract.py),
 [post-#31 change](https://github.com/AI4LGT/lamet-agent/commit/08a362f900ab3393a6a8c42c43cffae5d0d8b8da).
 
@@ -596,12 +640,27 @@ Here, "nucleon family" means input hadron `nucleon`, `proton`, `lambda`, or `xi0
 For the zero-skewness pion example, each transfer uses its own fitted tail
 amplitudes and the longitudinal $\bar P_z=(p_i^z+p_f^z)/2$. Its authored
 windows now start at 0.52 fm and use a 0.68 fm upper boundary to satisfy the
-shared 0.5 fm effective minimum. The optional `gpd_min_zmin_fm` may make that
-minimum stricter. Each NonBreit `pt2_windows_by_state` entry
+default 0.5 fm effective minimum. The optional `gpd_min_zmin_fm` overrides
+that lower bound for GPD tail fits only. Backus–Gilbert has no tail fit. Each NonBreit `pt2_windows_non_forward` entry
 pairs an initial and a final half-open time window in lattice units.
 The example sets `t_energy_source="pion_dispersion"` to label $Q^2=-t$ with
 $E_{i,f}=\sqrt{m_\pi^2+|\mathbf{p}_{i,f}|^2}$. This choice affects the transfer
 metadata and plots. The matrix-element fit still uses its own fitted energies.
+
+Two NonBreit jobs in this example are calibrated against the supplied pion
+bare matrix elements. Both use two states, `tau_cut=4`, source-sink separations
+9, 12 and 15, and `sample_prior_mode="original"`. The first fit is joint and
+the second transfers each replica's two-point posterior to its ratio fit.
+
+| Transfer ID | Initial / final windows | Width of both log-gap priors | `O00_re` | `O11_re` |
+| --- | --- | --- | --- | --- |
+| `qx0qy-1qz-1` | [9,20) / [10,20) | 0.40 | `0(0.5)` | `0(0.5)` |
+| `qx0qy-2qz-1` | [8,18) / [10,18) | 0.25 | `0.3(1.0)` | `0(0.5)` |
+
+These priors apply at every measured separation of the corresponding job.
+The fit returns the ratio normalization $O_{00}/(2\sqrt{E_i E_f})$ with
+the fitted overlap sign. Agreement with this reference tests reproduction;
+it is not an independent determination of the fit uncertainty.
 
 Build the complete prior list from the selected row using these rules:
 

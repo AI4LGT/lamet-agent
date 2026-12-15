@@ -173,7 +173,7 @@
             "O22_re": "1(1.0)"
           },
           "fitting_form": "NonBreit",
-          "pt2_windows_by_state": [
+          "pt2_windows_non_forward": [
             {
               "initial": {
                 "tmin": 7,
@@ -234,45 +234,39 @@
           },
           "pt3_windows": [
             {
+              "tau_cut": 4,
               "tsep_ls": [
                 9,
                 12,
                 15
-              ],
-              "tau_cut": 3
+              ]
             }
           ],
           "priors": {
             "log(E0_i)": "-0.86527386(0.20)",
             "log(E0_f)": "-0.92286260(0.20)",
-            "log(dE1_i)": "-2.40769639(0.50)",
-            "log(dE1_f)": "-2.36070149(0.50)",
-            "O00_re": "1(1.0)",
+            "log(dE1_i)": "-2.40769639(0.40)",
+            "log(dE1_f)": "-2.36070149(0.40)",
+            "O00_re": "0(0.5)",
             "O01_re": "0(0.5)",
-            "O02_re": "0(0.5)",
             "O10_re": "0(0.5)",
-            "O11_re": "1(1.0)",
-            "O12_re": "0(0.5)",
-            "O20_re": "0(0.5)",
-            "O21_re": "0(0.5)",
-            "O22_re": "1(1.0)"
+            "O11_re": "0(0.5)"
           },
           "fitting_form": "NonBreit",
-          "pt2_windows_by_state": [
+          "pt2_windows_non_forward": [
             {
               "initial": {
-                "tmin": 7,
-                "tmax": 15
+                "tmin": 9,
+                "tmax": 20
               },
               "final": {
-                "tmin": 5,
-                "tmax": 13
+                "tmin": 10,
+                "tmax": 20
               }
             }
           ],
           "fit_scope": [
-            "2pt",
-            "3pt_over_2pt"
+            "2pt+3pt_over_2pt"
           ],
           "nstate": {
             "2pt": [
@@ -286,7 +280,7 @@
             1.0
           ],
           "model_average": false,
-          "sample_prior_mode": "center_posterior",
+          "sample_prior_mode": "original",
           "posterior_prior_error_scale": 3.0,
           "chained_prior_error_scale": 1.0,
           "tune_z_values": [
@@ -343,7 +337,7 @@
             "O22_re": "1(1.0)"
           },
           "fitting_form": "NonBreit",
-          "pt2_windows_by_state": [
+          "pt2_windows_non_forward": [
             {
               "initial": {
                 "tmin": 5,
@@ -409,34 +403,29 @@
                 12,
                 15
               ],
-              "tau_cut": 3
+              "tau_cut": 4
             }
           ],
           "priors": {
             "log(E0_i)": "-0.78969158(0.20)",
             "log(E0_f)": "-0.92286260(0.20)",
-            "log(dE1_i)": "-2.47069864(0.50)",
-            "log(dE1_f)": "-2.36070149(0.50)",
-            "O00_re": "1(1.0)",
+            "log(dE1_i)": "-2.47069864(0.25)",
+            "log(dE1_f)": "-2.36070149(0.25)",
+            "O00_re": "0.3(1.0)",
             "O01_re": "0(0.5)",
-            "O02_re": "0(0.5)",
             "O10_re": "0(0.5)",
-            "O11_re": "1(1.0)",
-            "O12_re": "0(0.5)",
-            "O20_re": "0(0.5)",
-            "O21_re": "0(0.5)",
-            "O22_re": "1(1.0)"
+            "O11_re": "0(0.5)"
           },
           "fitting_form": "NonBreit",
-          "pt2_windows_by_state": [
+          "pt2_windows_non_forward": [
             {
               "initial": {
                 "tmin": 8,
-                "tmax": 16
+                "tmax": 18
               },
               "final": {
-                "tmin": 5,
-                "tmax": 13
+                "tmin": 10,
+                "tmax": 18
               }
             }
           ],
@@ -456,7 +445,7 @@
             1.0
           ],
           "model_average": false,
-          "sample_prior_mode": "center_posterior",
+          "sample_prior_mode": "original",
           "posterior_prior_error_scale": 3.0,
           "chained_prior_error_scale": 1.0,
           "tune_z_values": [
@@ -513,7 +502,7 @@
             "O22_re": "0(1.0)"
           },
           "fitting_form": "NonBreit",
-          "pt2_windows_by_state": [
+          "pt2_windows_non_forward": [
             {
               "initial": {
                 "tmin": 8,
