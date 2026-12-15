@@ -132,8 +132,10 @@ _REVIEW_PLOT_POINTS = 60
 _FIT_QUALITY_KEYS = ("Q", "chi2", "dof", "chi2_dof", "aic", "logGBF")
 
 
-def _review_fit_quality(stage_id: str, summary: Mapping[str, Any]) -> dict[str, Any]:
-    """Return normalized selected-fit quality without sample-level diagnostics."""
+def _review_fit_quality(
+    stage_id: str, summary: Mapping[str, Any], *, q_min: Any = None
+) -> dict[str, Any]:
+    """Return compact selected-fit, candidate, and sample-failure evidence."""
     if stage_id in {"matching", "soft_analysis"}:
         return {"status": "not_applicable"}
     diagnostics = summary.get("diagnostics")
@@ -153,6 +155,29 @@ def _review_fit_quality(stage_id: str, summary: Mapping[str, Any]) -> dict[str, 
             values[target] = diagnostics[source]
     candidates = diagnostics.get("candidates")
     if isinstance(candidates, list):
+        candidate_quality = [
+            {
+                key: value
+                for key, value in (
+                    ("candidate_id", candidate.get("candidate_id", candidate.get("id"))),
+                    ("min_Q", candidate.get("min_Q")),
+                    ("quality_passed", candidate.get("quality_passed")),
+                    ("numerical_failure", candidate.get("numerical_failure")),
+                )
+                if value is not None
+            }
+            for candidate in candidates
+            if isinstance(candidate, Mapping)
+            and (candidate.get("min_Q") is not None or candidate.get("quality_passed") is not None)
+        ]
+        if candidate_quality:
+            values["candidates"] = candidate_quality
+            values["candidate_count"] = len(candidate_quality)
+            values["candidate_quality_failed_count"] = sum(
+                candidate.get("quality_passed") is False for candidate in candidate_quality
+            )
+            if q_min is not None:
+                values["candidate_q_min"] = q_min
         candidate_id = summary.get("decisions", {}).get("candidate_id")
         selected = next(
             (
@@ -166,6 +191,15 @@ def _review_fit_quality(stage_id: str, summary: Mapping[str, Any]) -> dict[str, 
         )
         if isinstance(selected, Mapping):
             values.update({key: selected[key] for key in _FIT_QUALITY_KEYS if key in selected})
+            if "min_Q" in selected:
+                values["candidate_min_Q"] = selected["min_Q"]
+            if "quality_passed" in selected:
+                values["candidate_quality_passed"] = selected["quality_passed"]
+            if "min_Q" in selected or "quality_passed" in selected:
+                values["selected_candidate_id"] = selected.get("candidate_id", selected.get("id"))
+    sample_quality = diagnostics.get("sample_fit_quality")
+    if isinstance(sample_quality, Mapping) and "n_failed" in sample_quality:
+        values["n_failed_samples"] = sample_quality["n_failed"]
     return {"status": "available", **values} if values else {"status": "not_available"}
 
 
@@ -223,7 +257,9 @@ def _review_summary(context: ToolContext, summary: Mapping[str, Any]) -> dict[st
         "result": summary.get("result"),
         "decisions": summary.get("decisions", {}),
         "diagnostics": _compact_review_diagnostics(summary.get("diagnostics", {})),
-        "fit_quality": _review_fit_quality(context.stage_id, summary),
+        "fit_quality": _review_fit_quality(
+            context.stage_id, summary, q_min=context.params.get("q_min")
+        ),
     }
     output = context.output
     if output is None or output.__class__.__name__ != "EnsembleData":
