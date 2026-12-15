@@ -4023,15 +4023,8 @@ def test_every_migrated_kernel_owns_its_callable_and_formula_document() -> None:
 
     root = Path(__file__).parents[2] / "lamet_agent" / "kernels"
     kernel_ids = list_kernel_ids()
-    paired_kernel_ids = {
-        path.stem
-        for path in root.glob("*.py")
-        if path.name != "__init__.py"
-        and not path.stem.startswith("z_msbar_")
-        and path.stem.isidentifier()
-        and (root / f"{path.stem}.md").is_file()
-    }
-    assert set(kernel_ids) == paired_kernel_ids
+    assert len(kernel_ids) == 72
+    assert set(kernel_ids) == {path.stem for path in root.glob("*.md") if not path.stem.startswith("z_msbar_")}
     for kernel_id in kernel_ids:
         assert not hasattr(implementation, kernel_id)
         source = (root / f"{kernel_id}.py").read_text(encoding="utf-8")
@@ -4051,7 +4044,7 @@ def test_every_migrated_kernel_owns_its_callable_and_formula_document() -> None:
         assert set(required).issubset(parameters)
         assert "zs_fm" in accepted if "_hybrid_" in kernel_id else "zs_fm" not in accepted
         document = load_kernel_document(kernel_id)
-        assert document
+        assert document and kernel_id in document
     gpd_kernel_document = load_kernel_document("quark_pdf_gi_gt_hybrid_nlo")
     assert "arxiv=2204.08343" in gpd_kernel_document
     assert "Eq. (31)" in gpd_kernel_document and "Eq. (35)" in gpd_kernel_document

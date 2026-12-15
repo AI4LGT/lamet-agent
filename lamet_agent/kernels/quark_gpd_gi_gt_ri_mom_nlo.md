@@ -1,3 +1,5 @@
+<!-- lamet-agent formula note; kernel=quark_gpd_gi_gt_ri_mom_nlo -->
+
 # RI'/MOM pslash matching at NLO
 
 This kernel implements the one-loop matrix coefficient used by the RI'/MOM
