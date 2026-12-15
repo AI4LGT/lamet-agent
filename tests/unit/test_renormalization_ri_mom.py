@@ -276,4 +276,58 @@ def test_multidimensional_ri_mom_plot_selects_gpd_and_flavor_components(tmp_path
         "legend_below": True,
         "title": r"$Q^2=0.00\,\mathrm{GeV}^2$, $\xi=0.00$, $a=0.10\,\mathrm{fm}$",
     }]
-    assert all("Q^2" not in label and "xi" not in label for label in labels)
+    assert all("Q^2=" not in label and r"\xi=" not in label for label in labels)
+
+
+def test_ri_mom_plot_hides_unfitted_zero_gpd_component(tmp_path: Path, monkeypatch) -> None:
+    data = EnsembleData(
+        EnsembleInfo("toy", "toy", 0.1, 0.1, 32, 32, 0.2),
+        "bootstrap",
+        [np.ones((1, 1, 3), dtype=complex) * (sample + 1) for sample in range(4)],
+        ["gpd", "flavor", "z"],
+        {"gpd": ["H"], "flavor": ["u-d"], "z": [0.0, 0.1, 0.2]},
+        attrs={
+            "coord_unit": "fm", "sample_error_mode": "variance", "renormalization_scheme": "ri_mom",
+            "target_observable": "gpd", "fitting_component": "re", "xi": 0.0, "t_gev2": 0.0,
+        },
+    )
+    curves = []
+    layouts = []
+    monkeypatch.setattr(_plotting, "start_plot", lambda: None)
+    monkeypatch.setattr(_plotting, "errorline", lambda x, y, **kwargs: curves.append((x, y, kwargs["label"])))
+    monkeypatch.setattr(_plotting, "hline", lambda *args, **kwargs: None)
+    monkeypatch.setattr(_plotting, "configure_plot", lambda **kwargs: layouts.append(kwargs))
+    monkeypatch.setattr(_plotting, "save_figure", lambda *paths: None)
+
+    _plotting.render_result(data, directory=tmp_path, stem="result")
+
+    assert len(curves) == 1
+    assert curves[0][2].endswith(", Re")
+    assert layouts[0]["ylabel"] == _plotting.RENORMALIZED_MATRIX_ELEMENT_LABELS["real"]
+
+
+def test_ri_mom_plot_keeps_nonzero_derived_gpd_imaginary_component(tmp_path: Path, monkeypatch) -> None:
+    data = EnsembleData(
+        EnsembleInfo("toy", "toy", 0.1, 0.1, 32, 32, 0.2),
+        "bootstrap",
+        [np.ones((1, 1, 3), dtype=complex) * (sample + 0.2j) for sample in range(4)],
+        ["gpd", "flavor", "z"],
+        {"gpd": ["H"], "flavor": ["u-d"], "z": [0.0, 0.1, 0.2]},
+        attrs={
+            "coord_unit": "fm", "sample_error_mode": "variance", "renormalization_scheme": "ri_mom",
+            "target_observable": "gpd", "fitting_component": "re", "xi": 0.0, "t_gev2": 0.0,
+        },
+    )
+    curves = []
+    layouts = []
+    monkeypatch.setattr(_plotting, "start_plot", lambda: None)
+    monkeypatch.setattr(_plotting, "errorline", lambda x, y, **kwargs: curves.append((x, y, kwargs["label"])))
+    monkeypatch.setattr(_plotting, "hline", lambda *args, **kwargs: None)
+    monkeypatch.setattr(_plotting, "configure_plot", lambda **kwargs: layouts.append(kwargs))
+    monkeypatch.setattr(_plotting, "save_figure", lambda *paths: None)
+
+    _plotting.render_result(data, directory=tmp_path, stem="result")
+
+    assert len(curves) == 2
+    assert [curve[2] for curve in curves] == ["gpd=H, flavor=u-d, Re", "gpd=H, flavor=u-d, Im"]
+    assert layouts[0]["ylabel"] == _plotting.RENORMALIZED_MATRIX_ELEMENT_LABELS["both"]

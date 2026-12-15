@@ -12,6 +12,7 @@ from lamet_agent.stages._reporting import StageReportRecord
 from lamet_agent.stages.matching._inspection import _context_kernel_parameters
 from lamet_agent.stages.matching.contract import _kernel_parameter_issues
 from lamet_agent.stages.matching.reporting import _diagnostics, write_stage_report
+from lamet_agent.stages.renormalization.reporting import _prescription_label
 
 
 KERNEL_ID = "quark_gpd_gi_gt_ri_mom_nlo"
@@ -131,6 +132,151 @@ def test_ri_mom_inspection_validates_and_binds_subtraction_point():
         _context_kernel_parameters(zero_xi, KERNEL_ID, {})
 
 
+@pytest.mark.parametrize(
+    ("scheme", "channel", "projection", "accepted"),
+    [
+        ("hybrid", "valence", "post_ft_signed_y", True),
+        ("hybrid", "full", "", False),
+        ("hybrid", "valence", "full_complex", False),
+        ("ri_mom", "u-d", "", True),
+        ("ri_mom", ["u-d", "u+d"], "", False),
+        ("ri_mom", "u+d", "", False),
+    ],
+)
+def test_gpd_scalar_matching_requires_projected_valence_or_isovector_channel(
+    monkeypatch, tmp_path, scheme, channel, projection, accepted
+):
+    from lamet_agent.agent import ToolContext
+    from lamet_agent.stages.matching import _inspection
+
+    if scheme == "hybrid":
+        attrs = _attrs(
+            renormalization_scheme=scheme,
+            zs_fm=0.1,
+            sector=channel,
+            gpd_projection_mode=projection,
+        )
+        dims, coords = ["x"], {"x": [-0.75, -0.25, 0.25, 0.75]}
+
+        def kernel(
+            x_out: np.ndarray,
+            x_in: np.ndarray,
+            *,
+            momentum_gev: float,
+            scale_gev: float,
+            zs_fm: float,
+        ) -> np.ndarray:
+            return None
+
+    else:
+        attrs = _attrs(
+            renormalization_scheme=scheme,
+            ri_mom_projector="pslash",
+            mu_r_lattice=1.95145938007,
+            pz_r_lattice=1.0471975512,
+        )
+        flavors = channel if isinstance(channel, list) else [channel]
+        dims, coords = ["gpd", "flavor", "x"], {
+            "gpd": ["H", "E"],
+            "flavor": flavors,
+            "x": [-0.75, -0.25, 0.25, 0.75],
+        }
+
+        def kernel(
+            x_out: np.ndarray,
+            x_in: np.ndarray,
+            *,
+            momentum_gev: float,
+            scale_gev: float,
+            mu_r_lattice: float,
+            pz_r_lattice: float,
+        ) -> np.ndarray:
+            return None
+
+    attrs.update(
+        source_component="re",
+        output_component="re",
+        momentum_gev=1.2,
+    )
+    values = np.ones((2, 4)) if scheme == "hybrid" else np.ones((2, 2, len(coords["flavor"]), 4))
+    data = EnsembleData(None, "bootstrap", list(values), dims, coords, attrs=attrs)
+    context = ToolContext(
+        {"metadata": {"workers": 1}},
+        tmp_path / "manifest.json",
+        "perturbative_matching",
+        "match",
+        {"order": "nlo", "mu": 2.0, "lc_x_ls": coords["x"], "kernel_parameters": {}},
+        {"quasi": data},
+        {},
+        {},
+        tmp_path,
+        np.random.default_rng(1),
+    )
+    monkeypatch.setattr(_inspection, "load_kernel", lambda *args, **kwargs: kernel)
+    monkeypatch.setattr(_inspection, "load_kernel_document", lambda *args, **kwargs: "formula")
+
+    if accepted:
+        _inspection.run(context)
+        assert context.params["kernel_id"] == (
+            "quark_gpd_gi_gt_ri_mom_nlo" if scheme == "ri_mom" else "quark_pdf_gi_gt_hybrid_nlo"
+        )
+    else:
+        with pytest.raises(ValueError, match="upstream valence projection or flavor='u-d'"):
+            _inspection.run(context)
+
+
+def test_matching_inspection_accepts_sliced_isovector_gpd_flavor(monkeypatch, tmp_path):
+    from lamet_agent.agent import ToolContext
+    from lamet_agent.stages.matching import _inspection
+
+    attrs = _attrs(
+        ri_mom_projector="pslash",
+        mu_r_lattice=1.95145938007,
+        pz_r_lattice=1.0471975512,
+        gpd_flavor="u-d",
+        source_component="re",
+        output_component="re",
+        momentum_gev=1.2,
+    )
+    quasi = EnsembleData(
+        None,
+        "bootstrap",
+        [np.ones((2, 4)), np.ones((2, 4))],
+        ["gpd", "x"],
+        {"gpd": ["H", "E"], "x": [-0.75, -0.25, 0.25, 0.75]},
+        attrs=attrs,
+    )
+
+    def kernel(
+        x_out: np.ndarray,
+        x_in: np.ndarray,
+        *,
+        momentum_gev: float,
+        scale_gev: float,
+        mu_r_lattice: float,
+        pz_r_lattice: float,
+    ) -> np.ndarray:
+        return np.eye(len(x_out), len(x_in))
+
+    monkeypatch.setattr(_inspection, "load_kernel", lambda *args, **kwargs: kernel)
+    monkeypatch.setattr(_inspection, "load_kernel_document", lambda *args, **kwargs: "formula")
+    context = ToolContext(
+        {"metadata": {"workers": 1}},
+        tmp_path / "manifest.json",
+        "perturbative_matching",
+        "match",
+        {"order": "nlo", "mu": 2.0, "lc_x_ls": quasi.coords["x"], "kernel_parameters": {}},
+        {"quasi": quasi},
+        {},
+        {},
+        tmp_path,
+        np.random.default_rng(1),
+    )
+
+    _inspection.run(context)
+    assert context.params["kernel_id"] == KERNEL_ID
+
+
 def test_kernel_uses_the_existing_signature_contract():
     kernel = load_kernel(KERNEL_ID)
     parameters = {
@@ -214,6 +360,8 @@ def test_matching_plot_slices_gpd_flavor_and_preserves_non_x_units(tmp_path, mon
             "target_observable": "gpd",
             "source_component": "re",
             "output_component": "re",
+            "xi": 0.0,
+            "t_gev2": -0.4,
             "sample_error_mode": "variance",
             "units": json.dumps(
                 {
@@ -273,7 +421,17 @@ def test_matching_plot_slices_gpd_flavor_and_preserves_non_x_units(tmp_path, mon
     np.testing.assert_array_equal(kernel_grids[0][0], [-0.25, 0.25, 0.75])
     np.testing.assert_array_equal(kernel_grids[0][1], x)
     assert layouts[0]["xlim"] == (-0.25, 0.75)
+    assert layouts[0]["legend_below"] is True
+    assert "$Q^2=0.40" in layouts[0]["title"]
     assert any("gpd=H" in label and "flavor=u-d" in label for label, _, _ in curves)
     assert any("gpd=E" in label and "flavor=u+d" in label for label, _, _ in curves)
+    assert all("Q^2" not in label and r"\xi=" not in label for label, _, _ in curves)
     units = json.loads(context.output.attrs["units"])
     assert units == {"values": "dimensionless", "gpd": "dimensionless", "flavor": "dimensionless", "x": "dimensionless"}
+
+
+def test_ri_mom_external_factor_report_is_not_called_a_denominator():
+    ri_mom = SimpleNamespace(params={"strategy": "external_factor", "scheme": "ri_mom"})
+    ratio = SimpleNamespace(params={"strategy": "external_factor", "scheme": "ratio"})
+    assert _prescription_label(ri_mom) == "External RI'/MOM Z(z) factor"
+    assert _prescription_label(ratio) == "External denominator, ratio"

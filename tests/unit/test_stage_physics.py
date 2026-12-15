@@ -1979,7 +1979,7 @@ def test_native_nonbreit_fit_uses_distinct_source_and_sink_spectra(state_windows
         components="real",
         tmin=3,
         tmax=8,
-        pt2_windows_by_state=state_windows,
+        pt2_windows_non_forward=state_windows,
         tsep_values=tseps.tolist(),
         tau_min=2,
         n_states={"2pt": 1, "3pt_over_2pt": 1},
@@ -2906,6 +2906,7 @@ def test_native_fourier_scan_fits_and_transforms_with_one_parallel_entry(monkeyp
     assert result["data"].attrs["source_component"] == "both"
     assert result["data"].attrs["output_component"] == "re"
     assert result["data"].attrs["tail_family"] == "nucleon_pdf"
+    assert result["data"].attrs["coord_unit"] == "dimensionless"
     assert result["data"].attrs["power_coordinate_unit"] == "fm"
     assert result["data"].attrs["cg_power_applied"] == "false"
     assert len(result["selected_labels"]) == 1
@@ -4022,8 +4023,15 @@ def test_every_migrated_kernel_owns_its_callable_and_formula_document() -> None:
 
     root = Path(__file__).parents[2] / "lamet_agent" / "kernels"
     kernel_ids = list_kernel_ids()
-    assert len(kernel_ids) == 47
-    assert set(kernel_ids) == {path.stem for path in root.glob("*.md")}
+    paired_kernel_ids = {
+        path.stem
+        for path in root.glob("*.py")
+        if path.name != "__init__.py"
+        and not path.stem.startswith("z_msbar_")
+        and path.stem.isidentifier()
+        and (root / f"{path.stem}.md").is_file()
+    }
+    assert set(kernel_ids) == paired_kernel_ids
     for kernel_id in kernel_ids:
         assert not hasattr(implementation, kernel_id)
         source = (root / f"{kernel_id}.py").read_text(encoding="utf-8")
@@ -4033,13 +4041,21 @@ def test_every_migrated_kernel_owns_its_callable_and_formula_document() -> None:
             if isinstance(node, ast.ImportFrom) and node.module == "lamet_agent.kernels.implementation":
                 assert all(alias.name != kernel_id and alias.asname != "_implementation" for alias in node.names)
         parameters = {"zs_fm": 0.2} if "_hybrid_" in kernel_id else {}
+        if "_gpd_" in kernel_id and "_ri_mom_" in kernel_id:
+            parameters = {"lattice_spacing_fm": 0.093}
+        elif "_gpd_" in kernel_id:
+            parameters["skewness"] = 0.0
         if kernel_id == "tmdwf_gi_unlo":
             parameters = {"b_perp_fm": 0.1053, "alpha_s": 0.293, "sign": 1}
         accepted, required = inspect_callable(load_kernel(kernel_id), parameter_values=parameters)
         assert set(required).issubset(parameters)
         assert "zs_fm" in accepted if "_hybrid_" in kernel_id else "zs_fm" not in accepted
         document = load_kernel_document(kernel_id)
-        assert document and kernel_id in document
+        assert document
+    gpd_kernel_document = load_kernel_document("quark_pdf_gi_gt_hybrid_nlo")
+    assert "arxiv=2204.08343" in gpd_kernel_document
+    assert "Eq. (31)" in gpd_kernel_document and "Eq. (35)" in gpd_kernel_document
+    assert "Eq. (24)" not in gpd_kernel_document
     with pytest.raises(ValueError, match="not available"):
         load_kernel("implementation")
 

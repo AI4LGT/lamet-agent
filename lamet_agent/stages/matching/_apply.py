@@ -78,6 +78,7 @@ def run(context: ToolContext) -> dict[str, object]:
             "order": context.params.get("order", "nlo"),
             "resummation": context.params.get("resummation", ""),
             "mu": float(context.params["mu"]),
+            "coord_unit": "dimensionless",
             "kernel_parameters": json.dumps(context.params["kernel_parameters"], sort_keys=True),
             "units": json.dumps(
                 {
@@ -183,9 +184,10 @@ def write_result_plot(
         spacing_fm=getattr(quasi.ensemble, "a_s", None),
         fallback=job_id,
     )
-    multichannel = len(quasi.dims) > 1
-    quasi_label = "Quasi" if multichannel else f"quasi, {kinematic_label}"
-    matched_label = "Light-cone" if multichannel else f"light-cone, {kinematic_label}"
+    is_gpd = str(quasi.attrs.get("target_observable", matched.attrs.get("target_observable", ""))).lower() == "gpd"
+    compact_labels = len(quasi.dims) > 1 or is_gpd
+    quasi_label = "Quasi" if compact_labels else f"quasi, {kinematic_label}"
+    matched_label = "Light-cone" if compact_labels else f"light-cone, {kinematic_label}"
     plot_x_min, plot_x_max = x_limits
     quasi_plot_x = [
         value for value in quasi.coords["x"] if plot_x_min - 1e-12 <= float(value) <= plot_x_max + 1e-12
@@ -239,11 +241,11 @@ def write_result_plot(
                 )
     configure_plot(
         xlabel=r"$x$",
-        ylabel="distribution",
+        ylabel="GPD distribution" if is_gpd else "distribution",
         xlim=(plot_x_min, plot_x_max),
         ylim=(plot_min - 0.2, plot_max + 1.0),
         legend=True,
-        legend_below=multichannel,
-        title=kinematic_label if multichannel else None,
+        legend_below=compact_labels,
+        title=kinematic_label if compact_labels else None,
     )
     save_figure(plot_directory / "result.pdf", plot_directory / "result.svg")

@@ -1,5 +1,6 @@
 """Regressions for PR #33 forward-ports across the current main contracts."""
 
+import json
 from types import SimpleNamespace
 
 import numpy as np
@@ -21,7 +22,79 @@ def test_gpd_xi_zero_average_momentum_is_rejected_at_both_stage_boundaries():
     with pytest.raises(ValueError, match="xi is undefined"):
         _longitudinal_skewness(-1.0, 1.0, required=True)
     assert _longitudinal_skewness(-1.0, 1.0, required=False) is None
-    assert _derive_xi(3.0, 1.0) == pytest.approx(0.5)
+    assert _derive_xi(3.0, 1.0) == pytest.approx(-0.5)
+
+
+@pytest.mark.parametrize(
+    "components,xi,anchor_matches,expected_error",
+    [
+        (["bare_me"], 0.0, True, True),
+        (["H", "E"], 0.1, True, True),
+        (["H", "E"], 0.0, False, True),
+        (["H", "E"], 0.0, True, False),
+    ],
+)
+def test_q200_phase_marker_requires_projected_xi_zero_and_paired_cases(
+    components, xi, anchor_matches, expected_error, tmp_path
+):
+    ensemble = EnsembleInfo("toy", "toy", 0.1, 0.1, 32, 64, 0.2)
+    if components == ["bare_me"]:
+        dims, coords, sample = ["z"], {"z": [0.0, 0.1, 0.2]}, np.ones(3, dtype=complex)
+    else:
+        dims, coords, sample = ["gpd", "z"], {"gpd": components, "z": [0.0, 0.1, 0.2]}, np.ones((2, 3), dtype=complex)
+    q200_cases = [
+        {"case": 1, "source": [2, 0, 3], "sink": [0, 0, 3]},
+        {"case": 2, "source": [-2, 0, 3], "sink": [0, 0, 3]},
+    ]
+    if not anchor_matches:
+        q200_cases.reverse()
+    data = EnsembleData(
+        ensemble,
+        "bootstrap",
+        [sample, sample.copy()],
+        dims,
+        coords,
+        attrs={
+            "coord_unit": "fm",
+            "momentum_gev": 1.0,
+            "parton": "quark",
+            "gfix": "GI",
+            "polarization": "unpolarized",
+            "hadron": "proton",
+            "source_momentum": [2, 0, 3],
+            "sink_momentum": [0, 0, 3],
+            "xi": xi,
+            "phase_convention": "Q200 PT z-direction symmetrization and selected-case averaging",
+            "method": "lsqfit",
+            "fitting_form": "NonBreit",
+            "he_definition": "lorentz_invariant",
+            "gpd_case_count": 2,
+            "gpd_case_coverage": "selected_q200_subset",
+            "gpd_case_momenta": json.dumps(q200_cases),
+        },
+    )
+    context = ToolContext(
+        {"metadata": {"sample_error_mode": "variance", "target_observable": "gpd", "parton": "quark"}},
+        tmp_path / "manifest.json",
+        "fourier_transform",
+        "gpd",
+        {
+            "gpd_component": "all", "gpd_flavor": "all", "phase_transfer_gpd": "barpsi_at_0",
+            "scheme_scan": {"sector": "full"},
+        },
+        {"input": data},
+        {},
+        {},
+        tmp_path,
+        np.random.default_rng(1),
+    )
+
+    if expected_error:
+        with pytest.raises(ValueError, match="requires hermitian_partner"):
+            prepare(context)
+    else:
+        prepare(context)
+        assert context.state["fourier_input"].attrs["gpd_completion_mode"] == "q200_xi_zero_h_e"
 
 
 @pytest.mark.parametrize("hadron,has_t", [("pion", True), ("proton", False)])
@@ -40,6 +113,18 @@ def test_fourier_gpd_q2_fallback_uses_pion_mass_only_for_pion(tmp_path, hadron, 
             "phase_convention": "Q200 direction and case averaging",
         },
     )
+    partner = EnsembleData(
+        ensemble,
+        "bootstrap",
+        [np.ones(3, dtype=complex), np.ones(3, dtype=complex)],
+        ["z"],
+        {"z": [0.0, 0.093, 0.186]},
+        attrs={
+            "coord_unit": "fm", "momentum_gev": 2 * ensemble.k_s,
+            "parton": "quark", "gfix": "GI", "polarization": "unpolarized",
+            "hadron": hadron, "source_momentum": [0, 0, 3], "sink_momentum": [0, 0, 2],
+        },
+    )
     context = ToolContext(
         {"metadata": {"sample_error_mode": "variance", "target_observable": "gpd", "parton": "quark"}},
         tmp_path / "manifest.json",
@@ -47,7 +132,7 @@ def test_fourier_gpd_q2_fallback_uses_pion_mass_only_for_pion(tmp_path, hadron, 
         "gpd_q2",
         {"gpd_component": "all", "gpd_flavor": "all", "phase_transfer_gpd": "barpsi_at_0",
          "scheme_scan": {"sector": "full"}},
-        {"input": data},
+        {"input": data, "hermitian_partner": partner},
         {},
         {},
         tmp_path,
@@ -56,7 +141,7 @@ def test_fourier_gpd_q2_fallback_uses_pion_mass_only_for_pion(tmp_path, hadron, 
 
     prepared, _ = prepare(context)
 
-    assert prepared.attrs["xi"] == pytest.approx(0.2)
+    assert prepared.attrs["xi"] == pytest.approx(-0.2)
     if has_t:
         p_i = np.asarray([0.0, 0.0, 2.0]) * ensemble.k_s
         p_f = np.asarray([0.0, 0.0, 3.0]) * ensemble.k_s

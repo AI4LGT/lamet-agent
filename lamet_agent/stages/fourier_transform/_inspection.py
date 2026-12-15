@@ -34,7 +34,7 @@ def effective_zmin_fm(context: ToolContext, z_grid_step_fm: float) -> list[float
     target = str(context.manifest["metadata"]["target_observable"]).lower()
     minimum = TAIL_MIN_ZMIN_FM
     if target == "gpd":
-        minimum = max(minimum, float(context.params.get("gpd_min_zmin_fm", minimum)))
+        minimum = float(context.params.get("gpd_min_zmin_fm", minimum))
     if any(value < minimum for value in lower):
         raise ValueError(
             f"Fourier tail fits require effective zmin_fm >= {minimum:g} fm after tail_window_step_offset"
@@ -75,8 +75,6 @@ def derive_conventions(attrs: Mapping[str, object], *, target_observable: str, s
         except KeyError as exc:
             raise ValueError("PDF Fourier sector must be valence, singlet, or full") from exc
     elif target == "gpd":
-        if not polarization and attrs.get("phase_convention") == "Q200 direction and case averaging":
-            polarization = "unpolarized"
         if polarization not in {"unpolarized", "helicity", "transversity"}:
             raise ValueError("GPD Fourier input must carry supported polarization provenance")
         if sector not in {"sea", "valence", "singlet", "full"}:
@@ -108,7 +106,7 @@ def _derive_xi(final_pz: float, initial_pz: float) -> float:
     denominator = float(final_pz) + float(initial_pz)
     if not math.isfinite(denominator) or denominator == 0.0:
         raise ValueError("GPD skewness xi is undefined when final_pz + initial_pz is zero")
-    xi = (float(final_pz) - float(initial_pz)) / denominator
+    xi = (float(initial_pz) - float(final_pz)) / denominator
     if not math.isfinite(xi):
         raise ValueError("GPD skewness xi must be finite")
     return xi
@@ -308,6 +306,45 @@ def prepare(context: ToolContext) -> tuple[Any, float]:
             attrs=attrs,
             name=data.name,
         )
+        q200_cases = json.loads(str(data.attrs.get("gpd_case_momenta", "[]")))
+        q200_transverse_transfers = {
+            (
+                int(case["sink"][0]) - int(case["source"][0]),
+                int(case["sink"][1]) - int(case["source"][1]),
+                int(case["source"][2]),
+            )
+            for case in q200_cases
+            if int(case["source"][2]) == int(case["sink"][2])
+        }
+        q200_xi_zero_h_e = (
+            data.attrs.get("phase_convention") == "Q200 PT z-direction symmetrization and selected-case averaging"
+            and data.attrs.get("method") == "lsqfit"
+            and data.attrs.get("fitting_form") == "NonBreit"
+            and data.attrs.get("he_definition") == "lorentz_invariant"
+            and data.attrs.get("polarization") == "unpolarized"
+            and "gpd" in data.dims
+            and bool(data.coords.get("gpd"))
+            and set(data.coords["gpd"]).issubset({"H", "E"})
+            and np.isclose(float(data.attrs.get("xi", np.nan)), 0.0, rtol=0.0, atol=1e-12)
+            and source_momentum[2] == sink_momentum[2]
+            and bool(q200_cases)
+            and tuple(q200_cases[0]["source"]) == source_momentum
+            and tuple(q200_cases[0]["sink"]) == sink_momentum
+            and all(
+                int(case["source"][2]) == int(case["sink"][2])
+                and abs(int(case["source"][2])) == abs(source_momentum[2])
+                and tuple(case["sink"][:2]) == (0, 0)
+                and sum(int(value) ** 2 for value in case["source"][:2])
+                == sum(value**2 for value in source_momentum[:2])
+                for case in q200_cases
+            )
+            and len(q200_transverse_transfers) > 1
+            and int(data.attrs.get("gpd_case_count", 0)) == len(q200_cases)
+            and len(q200_transverse_transfers) == len(q200_cases)
+            and data.attrs.get("gpd_case_coverage") in {"selected_q200_subset", "full_q200_orbit"}
+            and all((-delta_x, -delta_y, pz) in q200_transverse_transfers
+                    for delta_x, delta_y, pz in q200_transverse_transfers)
+        )
         if partner_value is None:
             z = np.asarray(data.coords["z"], dtype=float)
             if z.size > 1 and z[0] < 0.0 and np.allclose(z, -z[::-1], rtol=0.0, atol=1e-12):
@@ -333,13 +370,12 @@ def prepare(context: ToolContext) -> tuple[Any, float]:
                     attrs=attrs,
                     name=data.name,
                 )
-            elif (source_momentum != sink_momentum
-                  and data.attrs.get("phase_convention") != "Q200 direction and case averaging"):
+            elif source_momentum != sink_momentum and not q200_xi_zero_h_e:
                 raise ValueError("non-forward GPD input requires hermitian_partner")
             else:
                 data = complete_signed_z(data, conventions["symmetry"])
                 attrs = dict(data.attrs)
-                completion = "direction_average" if source_momentum != sink_momentum else "single_flow"
+                completion = "q200_xi_zero_h_e" if q200_xi_zero_h_e else "single_flow"
                 attrs.update(
                     {
                         "gpd_completion_mode": completion,

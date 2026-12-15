@@ -86,15 +86,23 @@ def _run_gpd_tail_channels(context: ToolContext, source: EnsembleData) -> None:
         coordinates = {dim: source.coords[dim][index] for dim, index in zip(channel_dims, indexes)}
         for dim, coord in coordinates.items():
             series = series.at(dim, coord)
+        if "gpd" in coordinates:
+            series.array.attrs["gpd_component"] = coordinates["gpd"]
+        if "flavor" in coordinates:
+            series.array.attrs["gpd_flavor"] = coordinates["flavor"]
         relative = f"channels/channel_{channel_index:02d}"
         directory = context.artifact_directory / relative
         directory.mkdir(parents=True, exist_ok=False)
-        child = replace(context, artifact_directory=directory, state={**context.state, "fourier_input": series})
+        label = ", ".join(f"{dim}={coord}" for dim, coord in coordinates.items())
+        child = replace(
+            context,
+            artifact_directory=directory,
+            state={**context.state, "fourier_input": series, "fourier_channel_label": label},
+        )
         publish(child, attempt(child))
         outputs.append(child.output)
         summaries.append({"coordinates": coordinates, **child.summary})
         artifacts.extend(f"{relative}/{path}" for path in child.summary["artifacts"])
-        label = ", ".join(f"{dim}={coord}" for dim, coord in coordinates.items())
         child_diagnostics = directory / "diagnostics"
         for row in json.loads((child_diagnostics / "candidates.json").read_text(encoding="utf-8")):
             candidate_rows.append({**row, "label": f"{label}: {row['label']}"})
@@ -207,6 +215,7 @@ def run(context: ToolContext, session: LlmSession) -> None:
             -1,
         )
         plot_dimensions = [dimension for dimension in output.dims if dimension != "x"]
+        is_gpd = str(output.attrs.get("target_observable", "")).lower() == "gpd"
         kinematic_label = kinematic_series_label(
             output.attrs,
             spacing_fm=getattr(output.ensemble, "a_s", None),
@@ -223,9 +232,13 @@ def run(context: ToolContext, session: LlmSession) -> None:
                 f"{dimension}={output.coords[dimension][coordinate_index]}"
                 for dimension, coordinate_index in zip(plot_dimensions, index)
             )
-            label = ", ".join(value for value in ("BG", source_label, channel_label) if value)
-            if not plot_dimensions:
-                label = f"{label}, {kinematic_label}"
+            label = ", ".join(
+                value for value in (
+                    "BG", source_label, channel_label,
+                    kinematic_label if not (is_gpd and plot_dimensions) else "",
+                )
+                if value
+            )
             errorband(
                 output.coords["x"],
                 plot_values[index],
@@ -234,7 +247,9 @@ def run(context: ToolContext, session: LlmSession) -> None:
             )
         configure_plot(
             xlabel=r"$x$",
-            ylabel=r"$\widetilde q_{\mathrm{BG}}(x)$",
+            ylabel=(
+                "quasi-GPD" if is_gpd else r"$\widetilde q_{\mathrm{BG}}(x)$"
+            ),
             legend=True,
             legend_below=bool(plot_dimensions),
             title=kinematic_label if plot_dimensions else None,

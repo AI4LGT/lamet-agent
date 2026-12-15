@@ -53,7 +53,7 @@ The total physical mass gap has default prior 0.5 +/- 0.3 GeV and is strictly
 positive. Its exponential envelope automatically damps long-distance
 oscillation amplitudes; it does not eliminate oscillatory phases or guarantee
 pointwise monotonicity. No monotonic-range or matrix-element positivity filter
-is required. Candidate windows use effective |z|min >= 0.5 fm and
+is required. The effective onset is at least 0.5 fm by default; GPD tail fits use the configured `gpd_min_zmin_fm`. Candidate windows require
 N_observations > N_parameters, followed by the Q/logGBF selection rule.
 
 For the
@@ -209,28 +209,52 @@ def _report_lines(records: tuple[StageReportRecord, ...], artifact_directory: Pa
                 "# Fourier Transform Stage Report",
                 "",
                 "Backus-Gilbert jobs reconstruct directly from measured coordinate-space samples. The Ioffe phase is "
-                "dimensionless, nu = Pz[GeV] z[fm] / hbarc; the input momentum and coordinate provenance are retained.",
+                "dimensionless, nu = Pz[GeV] z[fm] / hbarc; the input momentum and coordinate provenance are retained. "
+                "BG already produces the quasi-distribution; it is not followed by a second Fourier transform or a "
+                "tail extrapolation. Matching, when requested, is a separate downstream stage.",
+                "For each target x, the implementation forms separate cosine and sine coefficients. For "
+                "$K\\in\\{\\cos,\\sin\\}$, $u_i^K=\\int_0^{x_c}K(\\nu_i y)dy$, "
+                "$M_{ij}^K(x_b)=\\int_0^{x_c}(y-x_b)^2K(\\nu_i y)K(\\nu_j y)dy$, and "
+                "$a^K(x_b)=[M^K(x_b)+\\rho I]^{-1}u^K/[(u^K)^T[M^K(x_b)+\\rho I]^{-1}u^K]$. "
+                "The coefficients are linearly interpolated on the implementation's $\\Delta x=0.01$ grid. "
+                "The output is $q_{BG}(x)=\\frac12\\sum_i[a_i^{\\cos}(|x|)\\,\\mathrm{Re}h(z_i) "
+                "+ s_x s_{\\rm im} a_i^{\\sin}(|x|)\\,\\mathrm{Im}h(z_i)]$, where "
+                "$\\nu_i=P_z z_i/(\\hbar c)$, $s_{\\rm im}$ is `input_imag_sign`, and "
+                "$s_x=+1$ for $x<0$ and $-1$ for $x\\ge0$. The resolution spread is a reconstruction diagnostic, not a "
+                "statistical or physical uncertainty.",
                 "",
-                "| job | method | Pz [GeV] | zmax requested / used [a] | x points | z points | "
+                "| job | $Q^2$ [GeV$^2$] | $\\xi$ | $a$ [fm] | method | $P_z$ [GeV] | "
+                "$z_{\\max}$ requested / used [$a$] | $x_c$ | $\\rho$ | x points | z points | "
                 "mean resolution spread | max resolution spread |",
-                "|---|---|---:|---:|---:|---:|---:|---:|",
+                "|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|",
             ]
         if ordinary_records:
             lines.extend(
                 [
-                    "| job | method | Pz [GeV] | zmax requested / used [a] | x points | z points | "
+                    "| job | $Q^2$ [GeV$^2$] | $\\xi$ | $a$ [fm] | method | $P_z$ [GeV] | "
+                    "$z_{\\max}$ requested / used [$a$] | $x_c$ | $\\rho$ | x points | z points | "
                     "mean resolution spread | max resolution spread |",
-                    "|---|---|---:|---:|---:|---:|---:|---:|",
+                    "|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|",
                 ]
             )
         for record in bg_records:
             attrs = output_attrs(record)
             diagnostics = record.summary.get("diagnostics", {})
+            is_gpd = str(attrs.get("target_observable", "")).lower() == "gpd"
+            q2_value = -float(attrs["t_gev2"]) if is_gpd and attrs.get("t_gev2") is not None else None
+            q2 = format_value(0.0 if q2_value == 0.0 else q2_value) if q2_value is not None else "n/a"
+            xi = (
+                "undefined"
+                if is_gpd and attrs.get("momentum_gev") == 0.0
+                else format_value(attrs.get("xi")) if is_gpd else "n/a"
+            )
             lines.append(
-                f"| `{record.job_id}` | `{attrs.get('fourier_strategy')}` | "
+                f"| `{record.job_id}` | {q2} | {xi} | {format_value(record.output.ensemble.a_s)} | "
+                f"`{attrs.get('fourier_strategy')}` | "
                 f"{format_value(attrs.get('momentum_gev'))} | "
                 f"{format_value(diagnostics.get('zmax_lattice'))} / "
                 f"{format_value(diagnostics.get('zmax_effective_lattice'))} | "
+                f"{format_value(record.params.get('xc_bg'))} | {format_value(record.params.get('rho'))} | "
                 f"{format_value(diagnostics.get('n_x'))} | "
                 f"{format_value(diagnostics.get('n_z'))} | "
                 f"{format_value(diagnostics.get('resolution_spread_mean'))} | "
@@ -250,6 +274,8 @@ def _report_lines(records: tuple[StageReportRecord, ...], artifact_directory: Pa
         )
         for record in bg_records:
             lines.extend(artifact_rows(record, artifact_directory))
+        for record in bg_records:
+            lines.extend(["", f"## `{record.job_id}`", "", *figure_lines(record, artifact_directory)])
         return lines
     if any(record.params.get("strategy") == "tmd" for record in records):
         lines = [
@@ -319,23 +345,20 @@ def _report_lines(records: tuple[StageReportRecord, ...], artifact_directory: Pa
             f"{format_value(diagnostics.get('selected_Q'))} | {format_value(diagnostics.get('selected_chi2_dof'))} | "
             f"{format_value(getattr(record.output, 'n_sample', None))} |"
         )
+    is_gpd = any(str(output_attrs(record).get("target_observable", "")).lower() == "gpd" for record in records)
+    gpd_overview_ylabel = {
+        "real": "quasi GPD (real)" if is_gpd else r"$\mathrm{Re}\,\tilde q(x)$",
+        "imag": "quasi GPD (imaginary)" if is_gpd else r"$\mathrm{Im}\,\tilde q(x)$",
+    }
     lines.extend(
         [
             "",
             "## Stage Overview",
             "",
             *stage_overlay_lines(
-                records,
-                artifact_directory,
-                coordinate="x",
-                stem="fourier_overview",
-                xlabel=r"$x$",
-                ylabel={
-                    "real": r"$\mathrm{Re}\,\tilde q(x)$",
-                    "imag": r"$\mathrm{Im}\,\tilde q(x)$",
-                },
-                band=True,
-                series_label=_combined_series_label,
+                records, artifact_directory, coordinate="x", stem="fourier_overview", xlabel=r"$x$",
+                ylabel=gpd_overview_ylabel, band=True, series_label=_combined_series_label,
+                legend_below=True, separate_zero_transfer=True,
             ),
         ]
     )
@@ -361,6 +384,9 @@ def _report_lines(records: tuple[StageReportRecord, ...], artifact_directory: Pa
         params = record.params
         scan = params["scheme_scan"]
         attrs = dict(output_attrs(record))
+        q2_value = -float(attrs["t_gev2"]) if attrs.get("t_gev2") is not None else None
+        q2_text = format_value(0.0 if q2_value == 0.0 else q2_value) if q2_value is not None else "n/a"
+        xi_text = "undefined" if attrs.get("momentum_gev") == 0.0 else format_value(attrs.get("xi"))
         diagnostics = record.summary.get("diagnostics", {})
         candidates = _candidate_records(record)
         ranges = _range_records(record)
@@ -433,15 +459,21 @@ def _report_lines(records: tuple[StageReportRecord, ...], artifact_directory: Pa
                         f"{format_value(attrs.get('initial_momentum_gev'))} / "
                         f"{format_value(attrs.get('final_momentum_gev'))} / "
                         f"{format_value(attrs.get('delta_momentum_gev'))} |",
-                        f"| GPD xi / t | {format_value(attrs.get('xi'))} / {format_value(attrs.get('t_gev2'))} GeV^2 |",
+                        f"| GPD $Q^2=-t$ [GeV$^2$] | {q2_text} |",
+                        f"| GPD $\\xi$ | {xi_text} |",
+                        f"| GPD $t$ [GeV$^2$] | {format_value(attrs.get('t_gev2'))} |",
                         "| GPD phase transfer / completion | "
                         f"`{attrs.get('phase_transfer_gpd', 'n/a')}` / "
                         f"`{attrs.get('gpd_completion_mode', 'n/a')}` |",
+                        "| GPD case coverage | "
+                        f"`{attrs.get('gpd_case_coverage', 'n/a')}`; "
+                        f"{attrs.get('gpd_case_count', 'n/a')} cases |",
                     ]
                     if str(attrs.get("target_observable", "")).lower() == "gpd"
                     else []
                 ),
                 f"| x grid | {describe_grid(record.output.coords['x'], symbol='x')} |",
+                *([f"| GPD minimum tail onset [fm] | {format_value(params['gpd_min_zmin_fm'])} |"] if "gpd_min_zmin_fm" in params else []),
                 f"| candidate $z_{{\\min}}$ [fm] | {format_value(params['zmin_fm'])} |",
                 f"| candidate $z_{{\\max}}$ [fm] | {format_value(params['zmax_fm'])} |",
                 f"| extension [fm] | {format_value(params['zmax_ext_fm'])} |",
@@ -515,7 +547,8 @@ def _report_lines(records: tuple[StageReportRecord, ...], artifact_directory: Pa
                 ),
                 (
                     "| `phase_transfer_gpd`, `gpd_completion_mode` | GPD endpoint convention and "
-                    "whether an exchanged-flow Hermitian partner completed signed z. |"
+                    "how signed z was completed: measured data, an exchanged-flow partner, or the "
+                    "Q200 unpolarized H/E zero-skewness relation. |"
                 ),
                 (
                     "| `zmax_ext_fm` | Maximum physical separation of the finite transform, "

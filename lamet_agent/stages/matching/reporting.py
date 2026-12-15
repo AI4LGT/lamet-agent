@@ -18,6 +18,7 @@ from lamet_agent.stages._reporting import (
     figure_lines,
     format_value,
     grid_segments,
+    kinematic_series_label,
     output_attrs,
     stage_overlay_lines,
     write_report,
@@ -158,6 +159,13 @@ def _collinear_report_lines(*, records: tuple[StageReportRecord, ...], artifact_
     records = tuple(_resolved_record(record) for record in records)
     kernel_ids = list(dict.fromkeys(_record_kernel_id(record) for record in records))
     ri_mom_kernel = "quark_gpd_gi_gt_ri_mom_nlo" in kernel_ids
+    gpd_records = tuple(
+        record for record in records
+        if str(record.inputs["quasi"].attrs.get(
+            "target_observable", output_attrs(record).get("target_observable", "")
+        )).lower() == "gpd"
+    )
+    all_gpd = bool(records) and len(gpd_records) == len(records)
     lines = [
         "# Matching Stage Report",
         "",
@@ -166,22 +174,54 @@ def _collinear_report_lines(*, records: tuple[StageReportRecord, ...], artifact_
         "",
         "## Job Summary",
         "",
-        r"| job | kernel | scheme | momentum [GeV] | $\mu$ [GeV] | quasi partial integral | matched partial integral | "
-        "relative change |",
-        "|---|---|---|---:|---:|---:|---:|---:|",
+        *(
+            [
+                r"| job | $Q^2$ [GeV$^2$] | $\xi$ | $a$ [fm] | kernel | scheme | momentum [GeV] | $\mu$ [GeV] | "
+                "quasi partial integral | matched partial integral | relative change |",
+                "|---|---:|---:|---:|---|---|---:|---:|---:|---:|---:|",
+            ]
+            if all_gpd
+            else [
+                r"| job | kernel | scheme | momentum [GeV] | $\mu$ [GeV] | quasi partial integral | "
+                "matched partial integral | relative change |",
+                "|---|---|---|---:|---:|---:|---:|---:|",
+            ]
+        ),
     ]
     cached_diagnostics: dict[str, tuple[float | complex | None, float | complex | None, float | None]] = {}
     for record in records:
         attrs = output_attrs(record)
+        quasi = record.inputs["quasi"]
+        is_gpd = str(quasi.attrs.get("target_observable", attrs.get("target_observable", ""))).lower() == "gpd"
+        q2_value = -float(quasi.attrs["t_gev2"]) if is_gpd and quasi.attrs.get("t_gev2") is not None else None
+        q2 = format_value(0.0 if q2_value == 0.0 else q2_value) if q2_value is not None else "n/a"
+        xi = (
+            "undefined"
+            if is_gpd and quasi.attrs.get("momentum_gev") == 0.0
+            else format_value(quasi.attrs.get("xi")) if is_gpd else "n/a"
+        )
         quasi_integral, matched_integral, relative = _diagnostics(record)
         cached_diagnostics[record.job_id] = (quasi_integral, matched_integral, relative)
         lines.append(
-            f"| `{record.job_id}` | `{_record_kernel_id(record)}` | `{attrs['renormalization_scheme']}` | "
-            f"{format_value(attrs.get('momentum_gev'))} | {format_value(record.params['mu'])} | "
-            f"{format_value(quasi_integral)} | {format_value(matched_integral)} | "
-            f"{format_value(100.0 * relative if relative is not None else None)}"
-            f"{'%' if relative is not None else ''} |"
+            (
+                f"| `{record.job_id}` | {q2} | {xi} | {format_value(getattr(quasi.ensemble, 'a_s', None))} | "
+                f"`{_record_kernel_id(record)}` | `{attrs['renormalization_scheme']}` | "
+                f"{format_value(attrs.get('momentum_gev'))} | {format_value(record.params['mu'])} | "
+                f"{format_value(quasi_integral)} | {format_value(matched_integral)} | "
+                f"{format_value(100.0 * relative if relative is not None else None)}"
+                f"{'%' if relative is not None else ''} |"
+                if all_gpd
+                else f"| `{record.job_id}` | `{_record_kernel_id(record)}` | `{attrs['renormalization_scheme']}` | "
+                f"{format_value(attrs.get('momentum_gev'))} | {format_value(record.params['mu'])} | "
+                f"{format_value(quasi_integral)} | {format_value(matched_integral)} | "
+                f"{format_value(100.0 * relative if relative is not None else None)}"
+                f"{'%' if relative is not None else ''} |"
+            )
         )
+    gpd_pdf_alias_records = tuple(
+        record for record in gpd_records
+        if record.inputs["quasi"].attrs.get("xi") == 0.0 and _record_kernel_id(record).startswith("quark_pdf_")
+    )
     lines.extend(
         [
             "",
@@ -220,18 +260,34 @@ def _collinear_report_lines(*, records: tuple[StageReportRecord, ...], artifact_
             "and `mu_min_gev`. |",
             "| matching matrix | Discretized convolution from the quasi input grid to the requested light-cone "
             "output grid. |",
+            *(
+                [
+                    "These zero-skewness GPD jobs use the existing quark-PDF coefficient function(s): "
+                    + ", ".join(f"`{record.job_id}` (`{_record_kernel_id(record)}`)"
+                                 for record in gpd_pdf_alias_records)
+                    + ". The observable remains a GPD; this coefficient reuse is not an independent GPD-kernel "
+                    "calculation."
+                ]
+                if gpd_pdf_alias_records
+                else []
+            ),
             "",
             "## Stage Overview",
             "",
             *stage_overlay_lines(
-                records,
-                artifact_directory,
-                coordinate="x",
-                stem="matching_overview",
-                xlabel=r"$x$",
-                ylabel="matched distribution",
-                band=True,
-                split_gaps=True,
+                records, artifact_directory, coordinate="x", stem="matching_overview", xlabel=r"$x$",
+                ylabel=("Matched GPD" if gpd_records else "matched distribution"),
+                band=True, split_gaps=True, legend_below=all_gpd, separate_zero_transfer=True,
+                series_label=(lambda record: (
+                    kinematic_series_label(
+                        output_attrs(record),
+                        spacing_fm=getattr(record.output.ensemble, 'a_s', None),
+                        fallback=record.job_id,
+                        coordinate='x',
+                    )
+                    + ", "
+                    + record.job_id.removeprefix('mt_').split('_qx', 1)[0].replace('_', ' ').upper()
+                )) if all_gpd else None,
             ),
         ]
     )
@@ -257,6 +313,14 @@ def _collinear_report_lines(*, records: tuple[StageReportRecord, ...], artifact_
         quasi_integral, matched_integral, relative = cached_diagnostics[record.job_id]
         quasi = record.inputs["quasi"]
         ri_mom_input = quasi.attrs.get("renormalization_scheme") == "ri_mom"
+        is_gpd = str(quasi.attrs.get("target_observable", attrs.get("target_observable", ""))).lower() == "gpd"
+        q2_value = -float(quasi.attrs["t_gev2"]) if is_gpd and quasi.attrs.get("t_gev2") is not None else None
+        q2 = format_value(0.0 if q2_value == 0.0 else q2_value) if q2_value is not None else "n/a"
+        xi = (
+            "undefined"
+            if is_gpd and quasi.attrs.get("momentum_gev") == 0.0
+            else format_value(quasi.attrs.get("xi")) if is_gpd else "n/a"
+        )
         scale = float(attrs.get("output_scale", 1.0))
         ri_mom_multidimensional = (
             _record_kernel_id(record) == "quark_gpd_gi_gt_ri_mom_nlo" and record.output.dims != ["x"]
@@ -304,6 +368,11 @@ def _collinear_report_lines(*, records: tuple[StageReportRecord, ...], artifact_
                 ),
                 f"| order | `{record.params.get('order', 'nlo')}` |",
                 f"| momentum | {format_value(attrs.get('momentum_gev'))} GeV |",
+                *([f"| GPD $Q^2=-t$ | {q2} GeV$^2$ |", f"| GPD $\\xi$ | {xi} |"] if is_gpd else []),
+                *(
+                    [f"| lattice spacing $a$ | {format_value(getattr(quasi.ensemble, 'a_s', None))} fm |"]
+                    if is_gpd else []
+                ),
                 f"| {'MSbar target scale' if ri_mom_input else 'renormalization scale'} | "
                 f"{format_value(record.params['mu'])} GeV |",
                 f"| hybrid switch | {format_value(attrs.get('zs_fm'))} fm |",
@@ -326,6 +395,14 @@ def _collinear_report_lines(*, records: tuple[StageReportRecord, ...], artifact_
                 f"- Matched output: {format_value(matched_integral)}",
                 f"- Relative change: {format_value(100.0 * relative if relative is not None else None)}"
                 f"{'%' if relative is not None else ''}",
+                *(
+                    [
+                        "- The multidimensional GPD output is retained by channel; a single one-dimensional "
+                        "partial-integral diagnostic is not defined for this result."
+                    ]
+                    if ri_mom_multidimensional
+                    else []
+                ),
                 f"- Fourier projection scale: {format_value(scale)}",
                 *(
                     [

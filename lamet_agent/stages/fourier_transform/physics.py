@@ -1586,6 +1586,7 @@ def scan_fourier_transform(
             "tail_family": tail_family,
             "power_coordinate_unit": "fm",
             "cg_power_applied": str(selected_model_id == "cg_nla").lower(),
+            "coord_unit": "dimensionless",
             "gpd_projection_mode": (
                 "post_ft_signed_y"
                 if observable == "GPD" and requested_gpd_grid is not None and str(scan["sector"]).lower() != "full"

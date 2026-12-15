@@ -170,7 +170,8 @@ def _method_text(records: tuple[StageReportRecord, ...]) -> list[str]:
             formula = (
                 f"Each sample is multiplied by the supplied complex factor, X_R(z) = {operation} Z(z), "
                 "using integer z/a coordinates. The output keeps the target/table overlap; uncertainties "
-                "listed for Z are not propagated."
+                "listed for Z are not propagated. The RI'/MOM subtraction point is reported in the job settings "
+                "as dimensionless a*mu_R and a*p_z^R; it is not inferred from the output momentum."
             )
         else:
             title = f"External denominator ({scheme_label} prescription)"
@@ -396,6 +397,8 @@ def _operation_label(record: StageReportRecord) -> str:
 def _physical_result_label(record: StageReportRecord) -> str:
     if record.params.get("strategy") == "single_spacing_self_renormalization" and record.params["type"] == "fit":
         return r"$\delta m, m_0, \delta m+m_0$ (GeV)"
+    if "gpd" in record.output.dims:
+        return "renormalized GPD H/E"
     return r"$Z_R(z,a)$" if record.params["type"] == "fit" else r"$h^R(z)$"
 
 
@@ -413,6 +416,8 @@ def _prescription_label(record: StageReportRecord) -> str:
         return "Single-spacing self-renormalization, hybrid"
     if record.params.get("strategy") == "self_renormalization":
         return f"Self-renormalization, {scheme}"
+    if record.params.get("scheme") == "ri_mom":
+        return "External RI'/MOM Z(z) factor"
     return f"External denominator, {scheme}"
 
 
@@ -444,8 +449,14 @@ def _grouped_overlay_lines(records: tuple[StageReportRecord, ...], artifact_dire
                 stage_overlay_lines(
                     tuple(group), artifact_directory, coordinate="z",
                     stem=f"renormalized_a{_float_slug(spacing)}fm",
-                    ylabel=RENORMALIZED_MATRIX_ELEMENT_LABELS, xlabel=Z_FM_LABEL,
+                    ylabel=RENORMALIZED_MATRIX_ELEMENT_LABELS,
+                    xlabel=Z_FM_LABEL,
                     series_label=_combined_series_label,
+                    legend_below=all(
+                        str(output_attrs(record).get("target_observable", "")).lower() == "gpd"
+                        for record in group
+                    ),
+                    separate_zero_transfer=True,
                 )
             )
 
@@ -472,8 +483,14 @@ def _grouped_overlay_lines(records: tuple[StageReportRecord, ...], artifact_dire
                 stage_overlay_lines(
                     tuple(group), artifact_directory, coordinate="z",
                     stem=f"discrete_effect_{_momentum_stem(group[0])}",
-                    ylabel=RENORMALIZED_MATRIX_ELEMENT_LABELS, xlabel=Z_FM_LABEL,
+                    ylabel=RENORMALIZED_MATRIX_ELEMENT_LABELS,
+                    xlabel=Z_FM_LABEL,
                     series_label=_combined_series_label,
+                    legend_below=all(
+                        str(output_attrs(record).get("target_observable", "")).lower() == "gpd"
+                        for record in group
+                    ),
+                    separate_zero_transfer=True,
                 )
             )
     return lines
@@ -601,25 +618,56 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
     overview_lines = (
         stage_overlay_lines(
             apply_records, artifact_directory, coordinate="z", stem="renormalization_overview",
-            ylabel=RENORMALIZED_MATRIX_ELEMENT_LABELS, xlabel=Z_FM_LABEL,
-            series_label=_combined_series_label,
+            ylabel=RENORMALIZED_MATRIX_ELEMENT_LABELS,
+            xlabel=Z_FM_LABEL, series_label=_combined_series_label,
+            legend_below=bool(apply_records) and all(
+                str(output_attrs(record).get("target_observable", "")).lower() == "gpd"
+                for record in apply_records
+            ),
+            separate_zero_transfer=True,
         )
         if apply_records else ["No compatible one-dimensional outputs were available for a stage overview."]
     )
     grouped_lines = _grouped_overlay_lines(records, artifact_directory)
+    all_gpd = bool(records) and all(
+        str(output_attrs(record).get("target_observable", "")).lower() == "gpd"
+        for record in records
+    )
     lines = [
         "# Renormalization Stage Report", "",
         "This stage converts bare coordinate-space matrix elements into physical renormalized matrix elements "
         "while preserving the full resample ensemble.", "",
         "## Method and Workflow", "", *_method_text(records),
         "## Job Summary", "",
-        "| job | operation | prescription | physical result | coverage | samples |",
-        "|---|---|---|---|---|---:|",
+        *(
+            [
+                "| job | $Q^2$ [GeV$^2$] | $\\xi$ | operation | prescription | physical result | coverage | samples |",
+                "|---|---:|---:|---|---|---|---|---:|",
+            ]
+            if all_gpd
+            else [
+                "| job | operation | prescription | physical result | coverage | samples |",
+                "|---|---|---|---|---|---:|",
+            ]
+        ),
     ]
     for record in records:
+        attrs = output_attrs(record)
         diagnostics = record.summary.get("diagnostics", {})
+        is_gpd = str(attrs.get("target_observable", "")).lower() == "gpd"
+        q2_value = -float(attrs["t_gev2"]) if is_gpd and attrs.get("t_gev2") is not None else None
+        q2 = format_value(0.0 if q2_value == 0.0 else q2_value) if q2_value is not None else "n/a"
+        xi = (
+            "undefined"
+            if is_gpd and attrs.get("momentum_gev") == 0.0
+            else format_value(attrs.get("xi")) if is_gpd else "n/a"
+        )
         lines.append(
-            f"| `{record.job_id}` | {_operation_label(record)} | {_prescription_label(record)} | "
+            f"| `{record.job_id}` | {q2} | {xi} | {_operation_label(record)} | {_prescription_label(record)} | "
+            f"{_physical_result_label(record)} | {_coverage_text(record, diagnostics)} | "
+            f"{format_value(_sample_count(record, diagnostics))} |"
+            if all_gpd
+            else f"| `{record.job_id}` | {_operation_label(record)} | {_prescription_label(record)} | "
             f"{_physical_result_label(record)} | {_coverage_text(record, diagnostics)} | "
             f"{format_value(_sample_count(record, diagnostics))} |"
         )
@@ -631,6 +679,33 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
         diagnostics = record.summary.get("diagnostics", {})
         output_grid = describe_grid(record.output.coords.get("z", record.output.coords.get("a", [])), symbol="z")
         lines.extend(["", f"## `{record.job_id}`", "", "### Result", ""])
+        attrs = output_attrs(record)
+        is_gpd = str(attrs.get("target_observable", "")).lower() == "gpd"
+        if is_gpd:
+            q2_value = -float(attrs["t_gev2"]) if attrs.get("t_gev2") is not None else None
+            q2_text = format_value(0.0 if q2_value == 0.0 else q2_value) if q2_value is not None else "n/a"
+            xi_text = "undefined" if attrs.get("momentum_gev") == 0.0 else format_value(attrs.get("xi"))
+            lines.extend([
+                "| kinematics / provenance | value |", "|---|---|",
+                f"| $Q^2=-t$ [GeV$^2$] | {q2_text} |",
+                f"| $\\xi$ | {xi_text} |",
+                f"| lattice spacing $a$ [fm] | {format_value(record.output.ensemble.a_s)} |",
+                f"| channel dimensions | "
+                f"{', '.join(dim for dim in record.output.dims if dim != 'z') or 'single channel'} |",
+                "",
+            ])
+        if params["type"] == "apply" and params.get("scheme") == "ri_mom":
+            lines.extend([
+                "| RI'/MOM apply settings | value |", "|---|---|",
+                f"| projector | `{params.get('projector', 'n/a')}` |",
+                f"| $a\\mu_R$ | {format_value(params.get('mu_r_lattice'))} |",
+                f"| $ap_z^R$ | {format_value(params.get('pz_r_lattice'))} |",
+                f"| $z_{'{'}\\max{'}'}$ [lattice units] | {format_value(params.get('zmax_lattice'))} |",
+                f"| conjugate bare input | {format_value(params.get('conjugate', True))} |",
+                f"| origin normalization | {format_value(params.get('normalization', False))} |",
+                "| Z uncertainty propagated | no; the supplied external table is treated as fixed |",
+                "",
+            ])
         if params.get("strategy") == "single_spacing_self_renormalization" and params["type"] == "fit":
             lines.extend(["| parameter | mean | statistical uncertainty |", "|---|---:|---:|"])
             for name, estimate in diagnostics.get("masses", {}).items():

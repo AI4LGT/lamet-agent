@@ -20,6 +20,30 @@ def test_correlator_report_labels_render_joint_and_chained_scopes() -> None:
     assert _method_name("lsqfit", ["2pt", "qda"]) == "2pt spectrum → raw qDA correlator fit"
 
 
+def test_kinematic_plot_label_uses_explicit_observable_and_omits_x_axis_coordinate() -> None:
+    from lamet_agent.stages._reporting import kinematic_series_label
+
+    gpd_label = kinematic_series_label(
+        {"target_observable": "gpd", "xi": 0.2, "t_gev2": -0.4}, spacing_fm=0.09
+    )
+    assert "$Q^2=0.40" in gpd_label and r"\xi=0.20" in gpd_label
+    assert "Q^2" not in kinematic_series_label(
+        {"target_observable": "gpd", "xi": 0.2, "t_gev2": -0.4}, spacing_fm=0.09, coordinate="Q2"
+    )
+    zero_momentum_reference = kinematic_series_label(
+        {
+            "target_observable": "gpd", "momentum_gev": 0.0, "t_gev2": 0.0, "xi": None,
+        },
+        spacing_fm=0.09,
+    )
+    assert "$P_z=0$ reference" in zero_momentum_reference and r"\xi$ undefined" in zero_momentum_reference
+    non_gpd_label = kinematic_series_label(
+        {"target_observable": "form_factor", "fitting_form": "NonBreit", "momentum_gev": 1.2},
+        spacing_fm=0.09,
+    )
+    assert "$P=1.20" in non_gpd_label and "Q^2" not in non_gpd_label
+
+
 def _data(*, attrs=None, values=None) -> EnsembleData:
     values = values or [[0.8, 1.0], [0.9, 1.1]]
     return EnsembleData(_TEST_ENSEMBLE, "bootstrap", values, ["x"], {"x": [-0.2, 0.2]}, attrs=attrs or {})
@@ -187,19 +211,49 @@ def test_correlator_gpd_report_uses_physical_z_coordinate(tmp_path: Path) -> Non
         list(np.ones((2, 2, 2, 3), dtype=complex)),
         ["gpd", "flavor", "z"],
         {"gpd": ["H", "E"], "flavor": ["u-d", "u+d"], "z": [0.0, 0.1, 0.2]},
-        attrs={"target_observable": "gpd", "sample_error_mode": "covariance"},
+        attrs={
+            "target_observable": "gpd",
+            "sample_error_mode": "covariance",
+            "xi": 0.0,
+            "t_gev2": 0.0,
+            "he_definition": "lorentz_invariant",
+            "nucleon_mass_lattice": 0.5,
+            "i_phase_correction": 1,
+            "amplitude_phase": 0,
+            "method": "lsqfit",
+            "fitting_form": "NonBreit",
+            "gpd_fit_candidate": "candidate-0",
+        },
     )
     record = _record(
         stage,
         "gpd_raw",
-        params={"analysis_method": "gpd_decomposition"},
+        params={
+            "analysis_method": "lsqfit",
+            "fit_scope": ["2pt+3pt_over_2pt"],
+            "decompose_gpd": {
+                "nucleon_mass_lattice": 0.5,
+                "flavors": ["u-d", "u+d"],
+                "i_phase_correction": True,
+                "amplitude_phase": False,
+                "he_definition": "lorentz_invariant",
+            },
+        },
         output=output,
-        summary={"result": "gpd_h_e", "diagnostics": {}, "artifacts": ["output.nc"]},
+        summary={
+            "result": "gpd_h_e",
+            "decisions": {"method": "lsqfit", "candidate_id": "candidate-0"},
+            "diagnostics": {},
+            "artifacts": ["output.nc"],
+        },
     )
 
     text = write_stage_report(records=(record,), artifact_directory=stage).read_text(encoding="utf-8")
 
     assert "3 points from $z=0$ to $z=0.2$" in text
+    overview_svg = (stage / "plots" / "correlator_overview_real.svg").read_text(encoding="utf-8")
+    assert "GPD H/E" in overview_svg
+    assert "bare GPD H/E" not in overview_svg
 
 
 @pytest.mark.parametrize("mode", ["original", "center_posterior"])
@@ -485,9 +539,11 @@ def test_correlator_sample0_plot_restores_legacy_physical_labels(monkeypatch, tm
     import lamet_agent.stages.correlator_analysis._diagnostics as diagnostics
 
     configured = {}
+    line_labels = []
+    band_labels = []
     monkeypatch.setattr(diagnostics, "start_plot", lambda: None)
-    monkeypatch.setattr(diagnostics, "errorline", lambda *args, **kwargs: None)
-    monkeypatch.setattr(diagnostics, "errorband", lambda *args, **kwargs: None)
+    monkeypatch.setattr(diagnostics, "errorline", lambda *args, **kwargs: line_labels.append(kwargs.get("label")))
+    monkeypatch.setattr(diagnostics, "errorband", lambda *args, **kwargs: band_labels.append(kwargs.get("label")))
     monkeypatch.setattr(diagnostics, "configure_plot", lambda **kwargs: configured.update(kwargs))
     monkeypatch.setattr(diagnostics, "save_figure", lambda *args: None)
     payload = {
@@ -509,10 +565,19 @@ def test_correlator_sample0_plot_restores_legacy_physical_labels(monkeypatch, tm
         "plateau_sdev": 0.01,
     }
 
-    diagnostics._write_sample0_plot(tmp_path / "sample0.pdf", payload, job_id="ca_p0")
+    diagnostics._write_sample0_plot(
+        tmp_path / "sample0.pdf",
+        payload,
+        job_id="ca_p0",
+        kinematic_label=r"$Q^2=0.23\,\mathrm{GeV}^2$, $\xi=0.00$, $a=0.04\,\mathrm{fm}$",
+    )
 
     assert configured["xlabel"] == diagnostics.TAU_CENTER_LABEL
     assert configured["ylabel"] == diagnostics.RATIO_REAL_LABEL
+    assert configured["legend_below"] is True
+    assert "$Q^2=0.23" in configured["title"]
+    assert all("Q^2" not in label for label in [*line_labels, *band_labels] if label)
+    assert line_labels == [r"$t_{\mathrm{sep}}=8\,a$"]
     low, high = configured["ylim"]
     data_min = 0.80 - 0.02
     data_max = 0.82 + 0.02
@@ -597,7 +662,7 @@ def test_correlator_stage_report_writes_quality_and_physical_dispersion_plots(tm
     assert "bare_matrix_element" not in overview_svg
 
 
-def test_sample_chi2_histogram_xlim_does_not_exceed_four(tmp_path: Path, monkeypatch) -> None:
+def test_sample_chi2_histogram_xlim_covers_finite_values(tmp_path: Path, monkeypatch) -> None:
     import lamet_agent.plotting as plotting
     from lamet_agent.stages.correlator_analysis.reporting import write_stage_report
 
@@ -616,8 +681,7 @@ def test_sample_chi2_histogram_xlim_does_not_exceed_four(tmp_path: Path, monkeyp
     write_stage_report(records=(record,), artifact_directory=stage)
     chi2_calls = [item for item in captured if "chi" in str(item.get("xlabel", ""))]
     assert chi2_calls
-    assert chi2_calls[0]["xlim"][1] <= 4.0
-    assert chi2_calls[0]["xlim"][1] > 1.0
+    assert chi2_calls[0]["xlim"][1] >= 100.0
 
 
 def test_correlator_dispersion_fit_requires_more_momenta_than_parameters(tmp_path: Path, monkeypatch) -> None:
@@ -1043,6 +1107,268 @@ def test_stage_overlay_splits_crowded_series_into_even_figures(tmp_path: Path) -
     assert "overlay" in first
 
 
+def test_gpd_correlator_overview_scales_physical_z_to_lattice_units(tmp_path: Path, monkeypatch) -> None:
+    from lamet_agent import plotting
+    from lamet_agent.stages._reporting import stage_overlay_lines
+
+    output = EnsembleData(
+        _TEST_ENSEMBLE,
+        "bootstrap",
+        [[1.0, 2.0, 3.0], [1.1, 2.1, 3.1]],
+        ["z"],
+        {"z": [0.0, 0.06, 0.12]},
+        attrs={"target_observable": "gpd", "coord_unit": "fm", "sample_error_mode": "covariance"},
+    )
+    record = StageReportRecord("gpd", {}, {}, output, {"result": "gpd", "artifacts": ["output.nc"]}, tmp_path)
+    plotted_x = []
+    original = plotting.errorline
+    monkeypatch.setattr(
+        plotting,
+        "errorline",
+        lambda x, *args, **kwargs: (plotted_x.append(np.asarray(x).copy()), original(x, *args, **kwargs)),
+    )
+    stage_overlay_lines(
+        (record,), tmp_path, coordinate="z", stem="correlator_overview", xlabel=r"$z~/~a$", ylabel="bare",
+        scale_gpd_z_by_spacing=True,
+    )
+    np.testing.assert_allclose(plotted_x[0], [0.0, 1.0, 2.0])
+    stage_overlay_lines(
+        (record,), tmp_path, coordinate="z", stem="renormalization_overview", xlabel=r"$z$ [fm]", ylabel="bare"
+    )
+    np.testing.assert_allclose(plotted_x[1], [0.0, 0.06, 0.12])
+
+
+def test_gpd_correlator_report_separates_transfer_and_moves_legend_below(tmp_path: Path, monkeypatch) -> None:
+    from lamet_agent import plotting
+    from lamet_agent.stages.correlator_analysis.reporting import write_stage_report
+
+    stage = tmp_path / "01_correlator_analysis"
+    layouts = []
+    configure_plot = plotting.configure_plot
+
+    def capture_layout(**kwargs):
+        if kwargs.get("ylabel") == "Re bare matrix element":
+            layouts.append(kwargs)
+        configure_plot(**kwargs)
+
+    monkeypatch.setattr(plotting, "configure_plot", capture_layout)
+    records = []
+    for job_id, t_gev2 in (("gpd_forward", 0.0), ("gpd_nonforward", -0.4)):
+        output = EnsembleData(
+            _TEST_ENSEMBLE,
+            "bootstrap",
+            [[0.8, 0.7, 0.6], [0.82, 0.72, 0.62]],
+            ["z"],
+            {"z": [0.0, 1.0, 2.0]},
+            attrs={
+                "target_observable": "gpd",
+                "coord_unit": "lattice",
+                "sample_error_mode": "covariance",
+                "xi": 0.0,
+                "t_gev2": t_gev2,
+            },
+        )
+        summary = {"result": "bare_matrix_element", "artifacts": ["output.nc"]}
+        records.append(_record(stage, job_id, params={}, output=output, summary=summary))
+
+    text = write_stage_report(records=tuple(records), artifact_directory=stage).read_text(encoding="utf-8")
+
+    assert "correlator_overview_q2_zero.svg" in text
+    assert "correlator_overview_q2_nonzero.svg" in text
+    assert len(layouts) == 2
+    assert all(layout["legend_below"] for layout in layouts)
+    assert "ca_" not in (stage / "plots" / "correlator_overview_q2_nonzero.svg").read_text(encoding="utf-8")
+
+
+def test_stage_overlay_separates_zero_transfer_gpd_reference(tmp_path: Path) -> None:
+    from lamet_agent.stages._reporting import stage_overlay_lines
+
+    records = tuple(
+        StageReportRecord(
+            job_id,
+            {},
+            {},
+            _data(attrs={
+                "sample_error_mode": "covariance",
+                "target_observable": "gpd",
+                "momentum_gev": 1.2,
+                "t_gev2": t_value,
+                "xi": 0.0,
+            }),
+            {"result": "gpd", "artifacts": ["output.nc"]},
+            tmp_path / job_id,
+        )
+        for job_id, t_value in (("forward", 0.0), ("nonforward", -0.4))
+    )
+
+    lines = stage_overlay_lines(
+        records,
+        tmp_path,
+        coordinate="x",
+        stem="fourier_overview",
+        xlabel=r"$x$",
+        ylabel="quasi GPD",
+        band=True,
+        separate_zero_transfer=True,
+    )
+
+    assert "$Q^2=0$" in "".join(lines)
+    assert "fourier_overview_q2_zero.svg" in "".join(lines)
+    assert "fourier_overview_q2_nonzero.svg" in "".join(lines)
+    assert (tmp_path / "plots" / "fourier_overview_q2_zero.pdf").is_file()
+    assert (tmp_path / "plots" / "fourier_overview_q2_nonzero.pdf").is_file()
+
+
+def test_gpd_stage_overlay_groups_by_expanded_channel_count(tmp_path: Path, monkeypatch) -> None:
+    from lamet_agent import plotting
+    from lamet_agent.stages._reporting import stage_overlay_lines
+
+    records = tuple(
+        StageReportRecord(
+            f"gpd_{index}",
+            {},
+            {},
+            EnsembleData(
+                _TEST_ENSEMBLE,
+                "bootstrap",
+                [np.ones((2, 2, 2)) * sample for sample in (1.0, 1.1)],
+                ["gpd", "flavor", "x"],
+                {"gpd": ["H", "E"], "flavor": ["u-d", "u+d"], "x": [-1.0, 0.0]},
+                attrs={
+                    "sample_error_mode": "covariance", "target_observable": "gpd", "momentum_gev": 1.0,
+                    "t_gev2": -0.4, "xi": 0.0,
+                },
+            ),
+            {"result": "gpd", "artifacts": ["output.nc"]},
+            tmp_path / f"gpd_{index}",
+        )
+        for index in range(4)
+    )
+    curve_count = 0
+    page_counts = []
+
+    def record_curve(*_args, **_kwargs):
+        nonlocal curve_count
+        curve_count += 1
+
+    def record_page(*_paths):
+        nonlocal curve_count
+        page_counts.append(curve_count)
+        curve_count = 0
+
+    monkeypatch.setattr(plotting, "start_plot", lambda: None)
+    monkeypatch.setattr(plotting, "errorline", record_curve)
+    monkeypatch.setattr(plotting, "configure_plot", lambda **_kwargs: None)
+    monkeypatch.setattr(plotting, "save_figure", record_page)
+
+    stage_overlay_lines(
+        records, tmp_path, coordinate="x", stem="gpd_overview", xlabel=r"$x$", ylabel="matrix element",
+    )
+
+    assert page_counts == [4, 4, 4, 4]
+
+
+def test_gpd_stage_overlay_hides_unfitted_zero_imaginary_component(tmp_path: Path, monkeypatch) -> None:
+    from lamet_agent import plotting
+    from lamet_agent.stages._reporting import stage_overlay_lines
+
+    output = EnsembleData(
+        _TEST_ENSEMBLE,
+        "bootstrap",
+        [np.asarray([1.0, 2.0, 3.0], dtype=complex) * (sample + 1) for sample in (1.0, 1.1)],
+        ["z"],
+        {"z": [0.0, 1.0, 2.0]},
+        attrs={
+            "target_observable": "gpd", "fitting_component": "re", "coord_unit": "lattice",
+            "sample_error_mode": "covariance", "momentum_gev": 1.2, "t_gev2": 0.0, "xi": 0.0,
+        },
+    )
+    record = StageReportRecord("pion", {}, {}, output, {"result": "gpd", "artifacts": ["output.nc"]}, tmp_path)
+    curves = []
+    layouts = []
+    monkeypatch.setattr(plotting, "start_plot", lambda: None)
+    monkeypatch.setattr(plotting, "errorline", lambda x, y, **kwargs: curves.append((x, y, kwargs["label"])))
+    monkeypatch.setattr(plotting, "configure_plot", lambda **kwargs: layouts.append(kwargs))
+    monkeypatch.setattr(plotting, "save_figure", lambda *_paths: None)
+
+    lines = stage_overlay_lines(
+        (record,), tmp_path, coordinate="z", stem="renormalization_overview", xlabel=r"$z$ [fm]",
+        ylabel="Renormalized matrix element",
+    )
+
+    assert len(curves) == 1
+    assert layouts[0]["ylabel"].startswith("Re ")
+    assert "renormalization_overview_imag.pdf" not in "".join(lines)
+
+
+def test_gpd_stage_overlay_keeps_nonzero_derived_imaginary_component(tmp_path: Path, monkeypatch) -> None:
+    from lamet_agent import plotting
+    from lamet_agent.stages._reporting import stage_overlay_lines
+
+    output = EnsembleData(
+        _TEST_ENSEMBLE,
+        "bootstrap",
+        [np.asarray([1.0, 2.0, 3.0], dtype=complex) * (sample + 0.2j) for sample in (1.0, 1.1)],
+        ["z"],
+        {"z": [0.0, 1.0, 2.0]},
+        attrs={
+            "target_observable": "gpd", "fitting_component": "re", "coord_unit": "lattice",
+            "sample_error_mode": "covariance", "momentum_gev": 1.2, "t_gev2": 0.0, "xi": 0.0,
+        },
+    )
+    record = StageReportRecord("pion", {}, {}, output, {"result": "gpd", "artifacts": ["output.nc"]}, tmp_path)
+    curves = []
+    layouts = []
+    monkeypatch.setattr(plotting, "start_plot", lambda: None)
+    monkeypatch.setattr(plotting, "errorline", lambda x, y, **kwargs: curves.append((x, y, kwargs["label"])))
+    monkeypatch.setattr(plotting, "configure_plot", lambda **kwargs: layouts.append(kwargs))
+    monkeypatch.setattr(plotting, "save_figure", lambda *_paths: None)
+
+    stage_overlay_lines(
+        (record,), tmp_path, coordinate="z", stem="renormalization_overview", xlabel=r"$z$ [fm]",
+        ylabel="Renormalized matrix element",
+    )
+
+    assert len(curves) == 2
+    assert [layout["ylabel"] for layout in layouts] == [
+        "Re Renormalized matrix element", "Im Renormalized matrix element"
+    ]
+
+
+def test_gpd_stage_overlay_prefers_downstream_output_component(tmp_path: Path, monkeypatch) -> None:
+    from lamet_agent import plotting
+    from lamet_agent.stages._reporting import stage_overlay_lines
+
+    output = EnsembleData(
+        _TEST_ENSEMBLE,
+        "bootstrap",
+        [np.asarray([1.0, 2.0, 3.0], dtype=complex) * (sample + 1) for sample in (1.0, 1.1)],
+        ["x"],
+        {"x": [-0.5, 0.0, 0.5]},
+        attrs={
+            "target_observable": "gpd", "fitting_component": "re", "output_component": "both",
+            "sample_error_mode": "covariance", "momentum_gev": 1.2, "t_gev2": 0.0, "xi": 0.0,
+        },
+    )
+    record = StageReportRecord("pion", {}, {}, output, {"result": "gpd", "artifacts": ["output.nc"]}, tmp_path)
+    curves = []
+    layouts = []
+    monkeypatch.setattr(plotting, "start_plot", lambda: None)
+    monkeypatch.setattr(plotting, "errorline", lambda x, y, **kwargs: curves.append((x, y, kwargs["label"])))
+    monkeypatch.setattr(plotting, "configure_plot", lambda **kwargs: layouts.append(kwargs))
+    monkeypatch.setattr(plotting, "save_figure", lambda *_paths: None)
+
+    lines = stage_overlay_lines(
+        (record,), tmp_path, coordinate="x", stem="fourier_overview", xlabel=r"$x$",
+        ylabel="quasi GPD",
+    )
+
+    assert len(curves) == 2
+    assert [layout["ylabel"] for layout in layouts] == ["Re quasi GPD", "Im quasi GPD"]
+    assert "fourier_overview_real.pdf" in "".join(lines)
+    assert "fourier_overview_imag.pdf" in "".join(lines)
+
+
 def test_matching_stage_report_embeds_shipped_kernel_document(tmp_path: Path) -> None:
     from lamet_agent.stages.matching.reporting import write_stage_report
 
@@ -1086,8 +1412,16 @@ def test_matching_stage_report_embeds_shipped_kernel_document(tmp_path: Path) ->
         "diagnostics": {"matrix_shape": [2, 2]},
         "artifacts": ["output.nc"],
     }
+    records = tuple(
+        _record(stage, job_id, params=params, inputs={"quasi": quasi}, output=output, summary=summary)
+        for job_id in (
+            "mt_nlo_pdf_qx0qy0qz1",
+            "mt_nlo_gpd_qx0qy0qz1",
+            "mt_nnlo_rgr_lrr_pdf_qx0qy0qz1",
+        )
+    )
     path = write_stage_report(
-        records=(_record(stage, "mt", params=params, inputs={"quasi": quasi}, output=output, summary=summary),),
+        records=records,
         artifact_directory=stage,
     )
     text = path.read_text(encoding="utf-8")
@@ -1102,6 +1436,7 @@ def test_matching_stage_report_embeds_shipped_kernel_document(tmp_path: Path) ->
     overview_svg = (stage / "plots" / "matching_overview.svg").read_text(encoding="utf-8")
     assert "FillBetweenPolyCollection" in overview_svg
     assert r"$x$" in overview_svg
+    assert "QX0QY" not in overview_svg
 
 
 def test_ri_mom_report_labels_subtraction_and_target_scales(tmp_path: Path) -> None:

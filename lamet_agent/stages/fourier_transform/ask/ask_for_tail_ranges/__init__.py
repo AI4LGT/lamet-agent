@@ -44,7 +44,7 @@ def recommend(
     schema["properties"]["zmin_fm"]["minItems"] = 1
     minimum = TAIL_MIN_ZMIN_FM
     if target == "gpd":
-        minimum = max(minimum, float(context.params.get("gpd_min_zmin_fm", minimum)))
+        minimum = float(context.params.get("gpd_min_zmin_fm", minimum))
     schema["properties"]["zmin_fm"]["items"]["minimum"] = minimum
     if "zmin_fm" in requested_fields:
         data, z_grid_step_fm = prepare(context)

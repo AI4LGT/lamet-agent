@@ -179,11 +179,24 @@ def render_result(
 ) -> tuple[str, str]:
     """Render one renormalized matrix element with explicit components."""
     mode = sample_error_mode or str(data.attrs.get("sample_error_mode", "covariance"))
+    result_label = "Renormalized matrix element"
+    is_gpd = str(data.attrs.get("target_observable", "")).lower() == "gpd"
     base_label = kinematic_series_label(
         data.attrs,
         spacing_fm=getattr(data.ensemble, "a_s", None),
         fallback=str(data.name or "result"),
     )
+    fitting_component = str(data.attrs.get("fitting_component", "both"))
+    single_component = (
+        is_gpd
+        and fitting_component in {"re", "im"}
+        and (
+            not np.iscomplexobj(data.values)
+            or np.all((data.imag if fitting_component == "re" else data.real).values == 0)
+        )
+    )
+    component_name = "real" if fitting_component == "re" else "imag"
+    component_text = "Re" if fitting_component == "re" else "Im"
     start_plot()
     component_dims = [dim for dim in data.dims if dim != "z"]
     if data.attrs.get("renormalization_scheme") == "ri_mom" and component_dims:
@@ -194,8 +207,19 @@ def render_result(
             for dim, coordinate in zip(component_dims, coordinate_values):
                 component = component.at(dim, coordinate)
                 labels.append(f"{dim}={coordinate}")
-            component_label = ", ".join(labels)
-            if np.iscomplexobj(component.values):
+            component_label = (
+                ", ".join(labels)
+                if data.attrs.get("renormalization_scheme") == "ri_mom"
+                and str(data.attrs.get("target_observable", "")).lower() == "gpd"
+                else f"{base_label}, " + ", ".join(labels)
+            )
+            if single_component and np.iscomplexobj(component.values):
+                selected = component.real if fitting_component == "re" else component.imag
+                errorline(
+                    selected.coords["z"], selected.average(mode),
+                    color=series_color(series_index * 2), label=f"{component_label}, {component_text}",
+                )
+            elif np.iscomplexobj(component.values):
                 errorline(
                     component.coords["z"], component.real.average(mode),
                     color=series_color(series_index * 2), label=f"{component_label}, Re",
@@ -207,37 +231,61 @@ def render_result(
             else:
                 errorline(
                     component.coords["z"], component.average(mode),
-                    color=series_color(series_index), label=component_label,
+                    color=series_color(series_index),
+                    label=f"{component_label}, {component_text}" if single_component else component_label,
                 )
         ylabel = (
-            RENORMALIZED_MATRIX_ELEMENT_LABELS["both"]
+            RENORMALIZED_MATRIX_ELEMENT_LABELS[component_name]
+            if single_component
+            else RENORMALIZED_MATRIX_ELEMENT_LABELS["both"]
             if np.iscomplexobj(data.values)
             else RENORMALIZED_MATRIX_ELEMENT_LABELS["real"]
         )
         legend = True
-    elif np.iscomplexobj(data.values):
-        errorline(data.coords["z"], data.real.average(mode), color=series_color(0), label=f"{base_label}, Re")
+    elif single_component and np.iscomplexobj(data.values):
+        selected = data.real if fitting_component == "re" else data.imag
         errorline(
-            data.coords["z"], data.imag.average(mode), color=series_color(1), marker="s", label=f"{base_label}, Im"
+            selected.coords["z"], selected.average(mode), color=series_color(0),
+            label=component_text if is_gpd else f"{base_label}, {component_text}",
+        )
+        ylabel = RENORMALIZED_MATRIX_ELEMENT_LABELS[component_name]
+        legend = True
+    elif np.iscomplexobj(data.values):
+        errorline(
+            data.coords["z"], data.real.average(mode), color=series_color(0),
+            label="Re" if is_gpd else f"{base_label}, Re",
+        )
+        errorline(
+            data.coords["z"], data.imag.average(mode), color=series_color(1), marker="s",
+            label="Im" if is_gpd else f"{base_label}, Im",
         )
         ylabel = RENORMALIZED_MATRIX_ELEMENT_LABELS["both"]
         legend = True
     else:
-        errorline(data.coords["z"], data.average(mode), color=series_color(0), label=base_label)
-        ylabel = RENORMALIZED_MATRIX_ELEMENT_LABELS["real"]
+        errorline(
+            data.coords["z"], data.average(mode), color=series_color(0),
+            label=component_text if single_component else "GPD matrix element" if is_gpd else base_label,
+        )
+        ylabel = (
+            RENORMALIZED_MATRIX_ELEMENT_LABELS[component_name]
+            if single_component
+            else RENORMALIZED_MATRIX_ELEMENT_LABELS["real"]
+        )
         legend = True
     hline(0.0, color="0.3", linestyle="dashed")
     configure_plot(
         xlabel=Z_FM_LABEL,
         ylabel=ylabel,
         legend=legend,
-        legend_below=data.attrs.get("renormalization_scheme") == "ri_mom" and bool(component_dims),
-        title=base_label
-        if data.attrs.get("renormalization_scheme") == "ri_mom" and component_dims
-        else None,
+        legend_below=is_gpd or (data.attrs.get("renormalization_scheme") == "ri_mom" and bool(component_dims)),
+        title=(
+            base_label
+            if is_gpd or (data.attrs.get("renormalization_scheme") == "ri_mom" and component_dims)
+            else None
+        ),
     )
     save_figure(*_output_paths(directory, stem, formats))
-    return stem, "Renormalized matrix element"
+    return stem, result_label
 
 
 def render_zmsbar_comparison(

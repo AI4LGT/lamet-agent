@@ -101,13 +101,13 @@ def kernel(
         for i, value in enumerate(x):
             if i == j:
                 continue
-            xi = value / y
-            coefficient = _f1ps(xi, y * momentum_lattice / scale_lattice)
+            r_x = value / y
+            coefficient = _f1ps(r_x, y * momentum_lattice / scale_lattice)
             coefficient -= (
                 abs(y)
                 * momentum_lattice
                 / pz_r_lattice
-                * _f2ps(1.0 + y * momentum_lattice / pz_r_lattice * (xi - 1.0), r)
+                * _f2ps(1.0 + y * momentum_lattice / pz_r_lattice * (r_x - 1.0), r)
             )
             correction[i, j] = coefficient * dx[0] / abs(y)
             column_sum += correction[i, j]

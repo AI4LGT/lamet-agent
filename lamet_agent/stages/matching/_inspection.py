@@ -104,6 +104,22 @@ def run(context: ToolContext) -> dict[str, object]:
         order=str(context.params.get("order", "nlo")),
         resummation=str(context.params.get("resummation", "")),
     )
+    if str(data.attrs.get("target_observable", "")).strip().lower() == "gpd" and (
+        kernel_id == "quark_gpd_gi_gt_ri_mom_nlo" or kernel_id.startswith("quark_pdf_gi_gt_hybrid_")
+    ):
+        flavor_channel = list(data.coords["flavor"]) if "flavor" in data.dims else []
+        nonsinglet_channel = flavor_channel == ["u-d"] or (
+            not flavor_channel and data.attrs.get("gpd_flavor") == "u-d"
+        )
+        valence_projection = (
+            not flavor_channel
+            and data.attrs.get("sector") == "valence"
+            and data.attrs.get("gpd_projection_mode") == "post_ft_signed_y"
+        )
+        if not nonsinglet_channel and not valence_projection:
+            raise ValueError(
+                "zero-skew GI gamma-t GPD scalar matching requires an upstream valence projection or flavor='u-d'"
+            )
     context.params["kernel_id"] = kernel_id
     scheme = str(data.attrs["renormalization_scheme"]).strip().lower()
     kernel = load_kernel(kernel_id, root=root)

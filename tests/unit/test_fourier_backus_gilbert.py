@@ -26,6 +26,7 @@ def test_backus_gilbert_uses_physical_phase_and_keeps_provenance():
     assert result.dims == ["x"]
     assert result.attrs["momentum_gev"] == 1.2
     assert result.attrs["fourier_method"] == "backus_gilbert"
+    assert result.attrs["coord_unit"] == "dimensionless"
     assert result.attrs["source_component"] == "both"
     assert result.attrs["output_component"] == "both"
     assert result.attrs["z_lattice_integer_compatibility"] == 1
@@ -238,13 +239,13 @@ def test_gpd_bg_plot_uses_shared_kinematic_label(tmp_path, monkeypatch):
 
     assert captured["data"].coords["z"] == z
     assert captured["data"].attrs["momentum_gev"] == 2.5 * ensemble.k_s
-    assert captured["data"].attrs["xi"] == pytest.approx(0.2)
+    assert captured["data"].attrs["xi"] == pytest.approx(-0.2)
     assert captured["data"].attrs["t_gev2"] == t_gev2
     assert len(curves) == 1 and "BG" in curves[0][1] and "Re" in curves[0][1] and "Im" in curves[0][1]
     assert layouts == [{
         "xlabel": r"$x$",
-        "ylabel": r"$\widetilde q_{\mathrm{BG}}(x)$",
+        "ylabel": "quasi-GPD",
         "legend": True,
         "legend_below": True,
-        "title": rf"$Q^2={-t_gev2:.2f}\,\mathrm{{GeV}}^2$, $\xi=0.20$, $a=0.10\,\mathrm{{fm}}$",
+        "title": rf"$Q^2={-t_gev2:.2f}\,\mathrm{{GeV}}^2$, $\xi=-0.20$, $a=0.10\,\mathrm{{fm}}$",
     }]
