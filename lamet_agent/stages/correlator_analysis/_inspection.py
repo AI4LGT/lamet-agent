@@ -72,13 +72,14 @@ def run(context: ToolContext, *, selected_ids: list[str] | None = None) -> dict[
     fit_scope = parse_fit_scope(context.params["fit_scope"]) if context.params.get("fit_scope") else None
     scale_inspection = None
     if fit_scope is not None and fit_scope.needs_pt3_data:
-        scale_windows = context.params["pt2_windows"]
-        if context.params.get("pt2_windows_by_state"):
-            scale_windows = [
-                window
-                for pair in context.params["pt2_windows_by_state"]
-                for window in (pair["initial"], pair["final"])
-            ]
+        state_windows = context.params.get("pt2_windows_non_forward") or []
+        scale_windows = [] if state_windows else list(context.params.get("pt2_windows") or [])
+        scale_windows.extend(
+            window
+            for pair in state_windows
+            for window in (pair["initial"], pair["final"])
+            if window not in scale_windows
+        )
         scale_inspection = _automatic_correlator_rescale(
             resampled,
             scale_windows,

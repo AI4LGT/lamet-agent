@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from itertools import product
 
 from lamet_agent.agent import ToolContext
@@ -13,6 +14,8 @@ from lamet_agent.stages.correlator_analysis._scope import nstate_combinations, p
 from lamet_agent.stages.correlator_analysis._selection import (
     select_tuned_candidate,
 )
+from lamet_agent.stages.correlator_analysis._gpd_input import gpd_three_points, gpd_two_points
+from lamet_agent.stages.correlator_analysis import physics
 
 
 def run(context: ToolContext, *, tune_z_values: list[float]) -> dict[str, object]:
@@ -22,9 +25,57 @@ def run(context: ToolContext, *, tune_z_values: list[float]) -> dict[str, object
     if not isinstance(correlators, dict):
         raise RuntimeError("correlator inspection must run before ordinary matrix-element tuning")
     three_points = [value for value in correlators.values() if value.attrs.get("correlator_type") == "three_point"]
-    if len(three_points) != 1:
-        raise ValueError("matrix-element model fitting requires exactly one selected three-point correlator")
-    three_point = three_points[0]
+    gpd_lanes = []
+    if settings.get("decompose_gpd") is not None:
+        if any(str(value.attrs.get("gfix", "gi")).lower() != "gi" for value in three_points):
+            raise ValueError("GPD H/E decomposition requires gauge-invariant correlators")
+        if any(str(value.attrs.get("polarization", "unpolarized")).lower() != "unpolarized" for value in three_points):
+            raise ValueError("GPD H/E decomposition supports only unpolarized vector inputs")
+        if any(
+            value.attrs.get("kernel_operator") is not None
+            and str(value.attrs["kernel_operator"]).lower() != "gt"
+            for value in three_points
+        ):
+            raise ValueError("GPD H/E decomposition supports only the gamma-t operator")
+        if (
+            str(context.manifest["metadata"].get("parton", "quark")).lower() != "quark"
+            or any(
+                value.attrs.get("parton") is not None and str(value.attrs["parton"]).lower() != "quark"
+                for value in three_points
+            )
+        ):
+            raise ValueError("GPD H/E decomposition supports only quark inputs")
+        two_points = [value for value in correlators.values() if value.attrs.get("correlator_type") == "two_point"]
+        cases = sorted({int(value.attrs["gpd_case"]) for value in three_points})
+        anchor_records = [value for value in three_points if int(value.attrs["gpd_case"]) == cases[0]]
+        anchor_source, anchor_sink = (
+            tuple(json.loads(anchor_records[0].attrs[key])) for key in ("source_momentum", "sink_momentum")
+        )
+        if anchor_source[2] != anchor_sink[2] or anchor_sink[2] <= 0:
+            raise ValueError("Q200 GPD decomposition requires the validated positive-boost xi=0 kinematics")
+        for case in cases:
+            records = [value for value in three_points if int(value.attrs["gpd_case"]) == case]
+            template = records[0]
+            source, sink = (tuple(json.loads(template.attrs[key])) for key in ("source_momentum", "sink_momentum"))
+            if (sink[:2] != (0, 0) or source[2] != sink[2] or abs(sink[2]) != anchor_sink[2]
+                    or sum(value * value for value in source[:2]) != sum(value * value for value in anchor_source[:2])):
+                raise ValueError(f"case {case} is outside the validated Q200 xi=0 asymmetric-frame orbit")
+            initial, final = gpd_two_points(two_points, case, source, sink)
+            z_coords = list(template.coords["z"])
+            for (channel, flavor, direction), three in gpd_three_points(records, z_coords).items():
+                if physics.FLAVORS[flavor] not in settings["decompose_gpd"].get("flavors", physics.FLAVORS):
+                    continue
+                gpd_lanes.append(
+                    (case, channel, flavor, direction, {"initial": initial, "final": final, "three": three})
+                )
+        three_point = gpd_lanes[0][4]["three"]
+        if any(lane[4]["three"].coords["z"] != three_point.coords["z"]
+               or lane[4]["three"].coords["tsep"] != three_point.coords["tsep"] for lane in gpd_lanes):
+            raise ValueError("GPD cases must share one z and tsep grid")
+    else:
+        if len(three_points) != 1:
+            raise ValueError("matrix-element model fitting requires exactly one selected three-point correlator")
+        three_point = three_points[0]
     available_tseps = {int(value) for value in three_point.coords["tsep"]}
     if not tune_z_values or len(set(tune_z_values)) != len(tune_z_values):
         raise ValueError("tune_z_values must be a nonempty unique list")
@@ -43,8 +94,8 @@ def run(context: ToolContext, *, tune_z_values: list[float]) -> dict[str, object
     }[context.params["component"]]
     candidates: list[dict[str, object]] = []
     fit_scope = list(settings["fit_scope"])
-    state_windows = settings.get("pt2_windows_by_state") or [
-        {"initial": window, "final": window} for window in settings["pt2_windows"]
+    state_windows = settings.get("pt2_windows_non_forward") or [
+        {"initial": window, "final": window} for window in settings.get("pt2_windows", [])
     ]
     authored = sorted(
         product(
@@ -81,7 +132,7 @@ def run(context: ToolContext, *, tune_z_values: list[float]) -> dict[str, object
             "observable": "matrix_element",
             "window": {
                 **pt2_window["initial"],
-                **({"pt2_by_state": pt2_window} if settings.get("pt2_windows_by_state") else {}),
+                **({"pt2_by_state": pt2_window} if settings.get("pt2_windows_non_forward") else {}),
                 "tau_min": int(pt3_window["tau_cut"]),
             },
             "tsep_values": tseps,
@@ -92,54 +143,79 @@ def run(context: ToolContext, *, tune_z_values: list[float]) -> dict[str, object
         }
         per_z: dict[str, dict[str, object]] = {}
         failures: dict[str, str] = {}
+        all_fits = []
         for tune_z in tune_z_values:
-            try:
-                data, fit = fit_matrix_element_samples(
-                    correlators,
-                    fitting_form=str(settings["fitting_form"]),
-                    fit_scope=fit_scope,
-                    components=component,
-                    tmin=int(pt2_window["initial"]["tmin"]),
-                    tmax=int(pt2_window["initial"]["tmax"]),
-                    pt2_windows_by_state=pt2_window,
-                    target_observable=context.manifest["metadata"].get("target_observable"),
-                    tsep_values=tseps,
-                    tau_min=int(pt3_window["tau_cut"]),
-                    n_states=dict(nstate),
-                    prior_width=float(prior_width),
-                    correlator_rescale=correlator_rescale,
-                    svdcut=float(settings["svdcut"]),
-                    posterior_prior_error_scale=float(settings["posterior_prior_error_scale"]),
-                    chained_prior_error_scale=settings.get("chained_prior_error_scale"),
-                    priors=settings.get("priors"),
-                    sample_prior_mode=settings.get("sample_prior_mode", "center_posterior"),
-                    sample_error_mode=sample_error_mode,
-                    workers=context.workers,
-                    tune_z=tune_z,
-                    fit_samples=False,
-                    _parallel=context._parallel,
-                )
-            except FitNumericalError as exc:
-                failures[str(tune_z)] = str(exc)
-                continue
-            if data is not None:
-                raise RuntimeError("candidate tuning must not produce a full sample result")
-            per_z[str(tune_z)] = fit
+            lanes = gpd_lanes or [(None, None, None, None, correlators)]
+            lane_fits = {}
+            for case, channel, flavor, direction, lane_correlators in lanes:
+                try:
+                    data, fit = fit_matrix_element_samples(
+                        lane_correlators,
+                        fitting_form=str(settings["fitting_form"]),
+                        fit_scope=fit_scope,
+                        components=component,
+                        tmin=int(pt2_window["initial"]["tmin"]),
+                        tmax=int(pt2_window["initial"]["tmax"]),
+                        pt2_windows_non_forward=pt2_window,
+                        target_observable=context.manifest["metadata"].get("target_observable"),
+                        tsep_values=tseps,
+                        tau_min=int(pt3_window["tau_cut"]),
+                        n_states=dict(nstate),
+                        prior_width=float(prior_width),
+                        correlator_rescale=correlator_rescale,
+                        svdcut=float(settings["svdcut"]),
+                        posterior_prior_error_scale=float(settings["posterior_prior_error_scale"]),
+                        chained_prior_error_scale=settings.get("chained_prior_error_scale"),
+                        priors=settings.get("priors"),
+                        sample_prior_mode=settings.get("sample_prior_mode", "center_posterior"),
+                        sample_error_mode=sample_error_mode,
+                        workers=context.workers,
+                        tune_z=tune_z,
+                        fit_samples=False,
+                        _parallel=context._parallel,
+                    )
+                except FitNumericalError as exc:
+                    failure_key = (
+                        f"{case}:{channel}:{flavor}:{direction}:{tune_z}"
+                        if gpd_lanes else str(tune_z)
+                    )
+                    failures[failure_key] = str(exc)
+                    continue
+                lane_id = f"{case}:{channel}:{flavor}:{direction}"
+                lane_fits[lane_id] = fit
+                all_fits.append(fit)
+            if gpd_lanes:
+                per_z[str(tune_z)] = lane_fits
+            elif lane_fits:
+                per_z[str(tune_z)] = next(iter(lane_fits.values()))
         primary = per_z.get(str(tune_z_values[0]))
-        usable = list(per_z.values())
+        primary = next(iter(primary.values())) if gpd_lanes and primary else primary
+        min_q = min((float(fit["Q"]) for fit in all_fits), default=None)
+        worst_chi2_dof = max((float(fit["chi2_dof"]) for fit in all_fits), default=None)
+        min_n_data = min((int(fit["n_data"]) for fit in all_fits), default=0)
+        max_n_params = max((int(fit["n_params"]) for fit in all_fits), default=0)
         candidate = {
             **metadata,
             "tune_z_values": tune_z_values,
             "tune_z_diagnostics": per_z,
-            "feasible_at_all_tune_z": not failures and len(per_z) == len(tune_z_values),
+            "feasible_at_all_tune_z": not failures and len(all_fits) == len(lanes) * len(tune_z_values),
             "failure_reasons": failures,
             "numerical_failure": bool(failures),
-            "min_Q": min(float(fit["Q"]) for fit in usable) if usable else None,
-            "worst_chi2_dof": max(float(fit["chi2_dof"]) for fit in usable) if usable else None,
+            "min_Q": min_q,
+            "worst_chi2_dof": worst_chi2_dof,
+            "n_data": min_n_data,
+            "n_params": max_n_params,
         }
         if primary is not None:
             candidate.update(primary)
-            candidate["quality_passed"] = float(primary["Q"]) >= float(settings["q_min"])
+            candidate.update({
+                "min_Q": min_q,
+                "worst_chi2_dof": worst_chi2_dof,
+                "max_chi2_dof": worst_chi2_dof,
+                "n_data": min_n_data,
+                "n_params": max_n_params,
+                "quality_passed": min_q is not None and min_q >= float(settings["q_min"]),
+            })
         else:
             candidate["quality_passed"] = False
         candidates.append(candidate)

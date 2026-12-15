@@ -9,7 +9,7 @@ from typing import Any, Literal, Mapping
 import gvar as gv
 import numpy as np
 
-from lamet_agent.data import EnsembleData, sample_sdev
+from lamet_agent.data import EnsembleData
 from lamet_agent.parallel import FitNumericalError, nonlinear_fit
 from lamet_agent.stages._priors import prior_diagnostics, validate_prior_overrides
 from lamet_agent.parallel._pool import _ParallelPool
@@ -554,7 +554,7 @@ def fit_matrix_element_samples(
     components: str,
     tmin: int,
     tmax: int,
-    pt2_windows_by_state: Mapping[str, Mapping[str, int]] | None = None,
+    pt2_windows_non_forward: Mapping[str, Mapping[str, int]] | None = None,
     target_observable: str | None = None,
     tsep_values: list[int],
     tau_min: int,
@@ -638,7 +638,7 @@ def fit_matrix_element_samples(
     times_i = np.asarray(initial.coords["t"], dtype=int)
     times_f = np.asarray(final.coords["t"], dtype=int)
     common_window = {"tmin": int(tmin), "tmax": int(tmax)}
-    windows_by_state = pt2_windows_by_state or {"initial": common_window, "final": common_window}
+    windows_by_state = pt2_windows_non_forward or {"initial": common_window, "final": common_window}
     window_i = windows_by_state.get("initial", common_window)
     window_f = windows_by_state.get("final", common_window)
     pt2_mask_i = (times_i >= int(window_i["tmin"])) & (times_i < int(window_i["tmax"]))
@@ -1839,51 +1839,12 @@ def flavor_combinations(raw: np.ndarray) -> np.ndarray:
     return np.stack(per_direction, axis=-3)
 
 
-def ratio_factor(c2_source: np.ndarray, c2_sink: np.ndarray, tsep: int) -> np.ndarray:
-    """Two-point factor multiplying C3(tau) for the non-Breit-frame ratio.
-
-    R = C3 / C2f(t) * sqrt(|C2i(t-tau) C2f(tau) C2f(t) / (C2f(t-tau) C2i(tau) C2i(t))|),
-    with source momentum i, sink momentum f and t = tsep.  Inputs have shape
-    ``(..., n_t)``; the result has shape ``(..., tsep + 1)`` over tau = 0..tsep.
-    """
-    c2i, c2f = np.asarray(c2_source, dtype=float), np.asarray(c2_sink, dtype=float)
-    tau = np.arange(tsep + 1)
-    f_t, i_t = c2f[..., tsep : tsep + 1], c2i[..., tsep : tsep + 1]
-    root = np.abs(c2i[..., tsep - tau] * c2f[..., tau] * f_t / (c2f[..., tsep - tau] * c2i[..., tau] * i_t))
-    return np.sqrt(root) / f_t
-
-
 def apply_i_phase(matrix_elements: np.ndarray, *, channel_axis: int) -> np.ndarray:
     """Apply the MEs.py ``oper`` phase to listed channels along ``channel_axis``."""
     factor = np.array([1j if channel in I_PHASE_CHANNELS else 1.0 for channel in CHANNELS])
     shape = [1] * matrix_elements.ndim
     shape[channel_axis] = len(CHANNELS)
     return matrix_elements * factor.reshape(shape)
-
-
-def plateau_window(tsep: int, tau_cut: int) -> np.ndarray:
-    """Insertion times tau in [tau_cut, tsep - tau_cut]; at least two points are required."""
-    return np.arange(tau_cut, tsep - tau_cut + 1)
-
-
-def plateau_average(samples: np.ndarray, tau: np.ndarray, mode: ResampleMode, *, tau_axis: int = -2) -> np.ndarray:
-    """Inverse-variance weighted tau average, separately for real and imaginary parts.
-
-    ``samples`` has a leading sample axis and ``tau_axis`` must be negative.
-    Weights are 1/sigma^2 of each tau point, computed once from all samples and
-    normalised over the window, as in MEs.py.  A component whose uncertainty
-    vanishes anywhere in the window is averaged with equal weights.  The tau
-    axis is removed from the result.
-    """
-    window = np.take(samples, tau, axis=tau_axis)
-    components = []
-    for values in (window.real, window.imag):
-        sigma = sample_sdev(values, mode)
-        usable = np.all(sigma > 0, axis=tau_axis, keepdims=True)
-        weight = np.where(usable, 1.0 / np.where(sigma > 0, sigma, 1.0) ** 2, 1.0)
-        weight = weight / weight.sum(axis=tau_axis, keepdims=True)
-        components.append(np.sum(values * weight, axis=tau_axis))
-    return components[0] + 1j * components[1]
 
 
 # ----------------------------------------------------------------------------
@@ -1910,10 +1871,40 @@ def kinematics_gev(
     return {"K": k, "m": m, "Ef": ef, "Ei": ei, "P3": pf, "Qx": qx, "Qy": qy, "Qz": qz, "z_unit": a / HBAR_C_GEV_FM}
 
 
-def channel_coefficients(kin: dict[str, float], proj: int, gamma: str) -> np.ndarray:
+
+def identifiable_combinations(coefficients: np.ndarray, weights: np.ndarray) -> tuple[np.ndarray, int]:
+    """Test whether each observable annihilates the numerical null space of the least-squares model."""
+    _, singular, vh = np.linalg.svd(coefficients, full_matrices=True)
+    rank = int(np.count_nonzero(singular > singular[0] * max(coefficients.shape) * np.finfo(float).eps))
+    residual = np.linalg.norm(weights @ vh[rank:].T, axis=-1)
+    return residual <= 1e-10 * np.linalg.norm(weights, axis=-1), rank
+
+
+def constant_quality(samples: np.ndarray, mode: ResampleMode) -> tuple[float | None, int, bool]:
+    """Test a constant using contrasts, including deterministic covariance constraints.
+
+    The retained contrast covariance rank is the effective dof. A discarded
+    mode with a resolved mean contrast is incompatible with the constant.
+    """
+    from lamet_agent.data import sample_covariance
+
+    contrasts = samples[:, 1:] - samples[:, :1]
+    center = contrasts.mean(axis=0)
+    variance, axes = np.linalg.eigh(sample_covariance(contrasts, mode))
+    tolerance = 1e-12 * max(1.0, float(np.max(np.abs(samples))))
+    keep = variance > max(tolerance**2, variance.max(initial=0.0) * 1e-12)
+    dof = int(np.count_nonzero(keep))
+    rotated = axes.T @ center
+    incompatible = bool(np.linalg.norm(rotated[~keep]) > tolerance)
+    chi2 = float(np.sum(rotated[keep] ** 2 / variance[keep])) if dof and not incompatible else None
+    return chi2, dof, incompatible
+
+
+def channel_coefficients(kin: dict[str, float], proj: int, gamma: str, z_lattice: float) -> np.ndarray:
     """Eight decomposition coefficients of one (projector, gamma) matrix element (non_zero.py)."""
     K, m, Ef, Ei = kin["K"], kin["m"], kin["Ef"], kin["Ei"]
-    P3, Qx, Qy, Qz, z_unit = kin["P3"], kin["Qx"], kin["Qy"], kin["Qz"], kin["z_unit"]
+    P3, Qx, Qy, Qz = kin["P3"], kin["Qx"], kin["Qy"], kin["Qz"]
+    z_unit = kin["z_unit"] * float(z_lattice)
     C = np.zeros(8)
     if proj == 13 and gamma == "g0":
         C[0] = (Ef + Ei) * ((Ef + m) * (Ei + m) + P3 * (Qz - P3)) / 8 / m**3
@@ -2037,78 +2028,32 @@ def channel_coefficients(kin: dict[str, float], proj: int, gamma: str) -> np.nda
     return K * C
 
 
-def identifiable_combinations(coefficients: np.ndarray, weights: np.ndarray) -> tuple[np.ndarray, int]:
-    """Test whether each observable annihilates the numerical null space of the least-squares model."""
-    _, singular, vh = np.linalg.svd(coefficients, full_matrices=True)
-    rank = int(np.count_nonzero(singular > singular[0] * max(coefficients.shape) * np.finfo(float).eps))
-    residual = np.linalg.norm(weights @ vh[rank:].T, axis=-1)
-    return residual <= 1e-10 * np.linalg.norm(weights, axis=-1), rank
 
 
-def constant_quality(samples: np.ndarray, mode: ResampleMode) -> tuple[float | None, int, bool]:
-    """Test a constant using contrasts, including deterministic covariance constraints.
-
-    The retained contrast covariance rank is the effective dof. A discarded
-    mode with a resolved mean contrast is incompatible with the constant.
-    """
-    from lamet_agent.data import sample_covariance
-
-    contrasts = samples[:, 1:] - samples[:, :1]
-    center = contrasts.mean(axis=0)
-    variance, axes = np.linalg.eigh(sample_covariance(contrasts, mode))
-    tolerance = 1e-12 * max(1.0, float(np.max(np.abs(samples))))
-    keep = variance > max(tolerance**2, variance.max(initial=0.0) * 1e-12)
-    dof = int(np.count_nonzero(keep))
-    rotated = axes.T @ center
-    incompatible = bool(np.linalg.norm(rotated[~keep]) > tolerance)
-    chi2 = float(np.sum(rotated[keep] ** 2 / variance[keep])) if dof and not incompatible else None
-    return chi2, dof, incompatible
-
-
-def coefficient_matrix(kin: dict[str, float]) -> np.ndarray:
-    """``(16, 8)`` matrix in ``CHANNELS`` order (projector outer, gamma inner), as in pall.py."""
-    return np.stack([channel_coefficients(kin, proj, gamma) for proj, gamma in CHANNELS])
+def coefficient_matrix(kin: dict[str, float], z_lattice: float) -> np.ndarray:
+    """Build the channel-ordered decomposition matrix at signed lattice separation."""
+    return np.stack([channel_coefficients(kin, proj, gamma, z_lattice) for proj, gamma in CHANNELS])
 
 
 def decompose(matrix_elements: np.ndarray, coefficients: np.ndarray) -> np.ndarray:
-    """Least-squares amplitudes from matrix elements with the channel axis last.
-
-    ``matrix_elements`` has shape ``(..., 16)``; the result has shape ``(..., 8)``.
-    Identical to ``numpy.linalg.lstsq(CC, ME)`` for every sample and z.
-    """
+    """Least-squares amplitudes from matrix elements with the channel axis last."""
     coefficients = np.asarray(coefficients, dtype=float)
     flat = np.asarray(matrix_elements).reshape(-1, coefficients.shape[0]).T
     amplitudes, *_ = np.linalg.lstsq(coefficients, flat, rcond=None)
     return amplitudes.T.reshape(*np.shape(matrix_elements)[:-1], coefficients.shape[1])
 
 
-# ----------------------------------------------------------------------------
-# Reference amplitude phase convention (phase.py)
-# ----------------------------------------------------------------------------
 def reference_amplitude_phase(
     amplitudes: np.ndarray, *, z_lattice: np.ndarray, q3: int, spatial_extent: int
 ) -> np.ndarray:
-    """``phase.py``: A -> conj(A) * exp(-i s z Q3 pi / L), with s = +1 (z+) or -1 (z-).
-
-    ``amplitudes`` has shape ``(..., direction, z, amplitude)`` with directions in
-    ``DIRECTIONS`` order; ``z_lattice`` gives the corresponding coordinates in lattice
-    units and ``q3 = Pf_z - Pi_z`` is in units of 2 pi / L. At zero skewness (q3 = 0)
-    only the complex conjugation remains.
-    """
+    """Apply the established z-direction amplitude phase convention."""
     sign = np.array([1.0 if direction == "z+" else -1.0 for direction in DIRECTIONS])
     phase = np.exp(-1j * sign[:, None] * np.asarray(z_lattice)[None, :] * q3 * np.pi / spatial_extent)
     return np.conj(amplitudes) * phase[..., None]
 
 
-# ----------------------------------------------------------------------------
-# Averaging equivalent cases and directions (A_ave.py)
-# ----------------------------------------------------------------------------
 def to_reference_convention(amplitudes: np.ndarray, sink_pz: int) -> np.ndarray:
-    """Direction-symmetrized amplitudes of one case in the Pf_z > 0 convention.
-
-    ``amplitudes`` has shape ``(..., direction, z, amplitude)`` with directions
-    ordered as ``DIRECTIONS``; the direction axis is removed.
-    """
+    """Average the two z directions in the positive-sink-momentum convention."""
     plus = np.take(amplitudes, DIRECTIONS.index("z+"), axis=-3)
     minus = np.take(amplitudes, DIRECTIONS.index("z-"), axis=-3)
     combined = 0.5 * (plus + np.conj(minus))
@@ -2118,16 +2063,11 @@ def to_reference_convention(amplitudes: np.ndarray, sink_pz: int) -> np.ndarray:
     return combined
 
 
-# ----------------------------------------------------------------------------
-# H and E (HE.py ``standard``), lattice units
-# ----------------------------------------------------------------------------
-HE_DEFINITIONS: tuple[str, ...] = ("lorentz_invariant", "standard")
-
-
 def he_coefficients(
     source_momentum: tuple[int, int, int],
     sink_pz: int,
     *,
+    z_lattice: float,
     spatial_extent: int,
     nucleon_mass_lattice: float,
     definition: str = "lorentz_invariant",
@@ -2138,14 +2078,15 @@ def he_coefficients(
     arXiv:2209.05373, H = A1 + (z.Delta / z.P) A3 and
     E = -A1 - (z.Delta / z.P) A3 + 2 A5 + 2 P.z A6 + 2 Delta.z A8; at zero
     skewness H = A1 and E = -A1 + 2 A5 + 2 z P3 A6.
-    ``standard``: ``HE.py::standard`` (gamma0-based definition).
+    ``standard``: asymmetric-frame ``gamma0`` definition, Eqs. (46)-(47) of
+    arXiv:2209.05373.
     """
     if definition == "lorentz_invariant":
         unit = 2 * np.pi / spatial_extent
         pfz, piz = sink_pz * unit, source_momentum[2] * unit
         ratio = 2 * (pfz - piz) / (pfz + piz)
         h = np.array([1, 0, ratio, 0, 0, 0, 0, 0], dtype=float)
-        e = np.array([-1, 0, -ratio, 0, 2, pfz + piz, 0, 2 * (pfz - piz)], dtype=float)
+        e = np.array([-1, 0, -ratio, 0, 2, z_lattice * (pfz + piz), 0, 2 * z_lattice * (pfz - piz)], dtype=float)
         return h, e
     unit = 2 * np.pi / spatial_extent
     m = float(nucleon_mass_lattice)
@@ -2156,12 +2097,38 @@ def he_coefficients(
     ei = math.sqrt(m**2 + qx**2 + qy**2 + piz**2)
     ep, em = ef + ei, ef - ei
     xi = (piz - pfz) / (piz + pfz)
-    h4 = 2 * m**2 * em / (1 - xi) / ep / (pfz + piz)
-    h6 = (qx**2 + qy**2 - em**2 / (1 - xi) - xi / (1 - xi) * ep * em) / (pfz + piz)
-    e4 = -2 * m**2 * (ep + em) / (1 - xi) / ep / (pfz + piz)
-    e6 = (em**2 - qx**2 - qy**2 + (ep + em) * (ep + xi * em) / (1 - xi)) / (pfz + piz)
-    h = np.array([1, 0, 2 * em / ep, h4, 0, h6, 0, h6 * 2 * em / ep])
-    e = np.array([-1, 0, -2 * em / ep, e4, 2, e6, 0, e6 * 2 * em / ep])
+    p0, p3, delta3, z = ep / 2, (pfz + piz) / 2, pfz - piz, z_lattice
+    transverse_transfer_squared = qx**2 + qy**2
+    h4 = -(m**2 * em * z / (2 * p0 * p3) - m**2 * em * delta3 * z / (4 * p0 * p3**2 * (1 - xi)))
+    h6 = (
+        em**2 * z / (2 * p3)
+        - em**2 * delta3 * z / (4 * p3**2 * (1 - xi))
+        - p0 * em * delta3 * z / (2 * p3**2 * (1 - xi))
+        - transverse_transfer_squared * z / (2 * p3)
+    )
+    h8 = (
+        em**3 * z / (2 * p0 * p3)
+        - em**3 * delta3 * z / (4 * p0 * p3**2 * (1 - xi))
+        - em**2 * delta3 * z / (2 * p3**2 * (1 - xi))
+        - transverse_transfer_squared * em * z / (2 * p0 * p3)
+    )
+    e4 = -(-m**2 * em * z / (2 * p0 * p3) - (
+        m**2 * z / p3 - m**2 * em * delta3 * z / (4 * p0 * p3**2)
+    ) / (1 - xi))
+    e6 = (
+        -em**2 * z / (2 * p3)
+        - (p0 * em * z / p3 - em**2 * delta3 * z / (4 * p3**2)) / (1 - xi)
+        - (2 * z * p0**2 / p3 - p0 * em * delta3 * z / (2 * p3**2)) / (1 - xi)
+        + transverse_transfer_squared * z / (2 * p3)
+    )
+    e8 = (
+        -em**3 * z / (2 * p0 * p3)
+        - (em**2 * z / p3 - em**3 * delta3 * z / (4 * p0 * p3**2)) / (1 - xi)
+        - (2 * z * p0 * em / p3 - em**2 * delta3 * z / (2 * p3**2)) / (1 - xi)
+        + transverse_transfer_squared * em * z / (2 * p0 * p3)
+    )
+    h = np.array([1, 0, em / p0, h4, 0, h6, 0, h8])
+    e = np.array([-1, 0, -em / p0, e4, 2, e6, 0, e8])
     return h, e
 
 

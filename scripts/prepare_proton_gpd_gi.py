@@ -79,7 +79,7 @@ def case_records(data, case, geometry, configuration_ids):
     return selected
 
 
-def prepare(data, output, cases, archived_plan, *, plateau=False):
+def prepare(data, output, cases, archived_plan):
     metadata_path = data / "correlators" / "metadata.json"
     metadata = read_json(metadata_path)
     selection = metadata["selections"]["Q200"]
@@ -108,14 +108,6 @@ def prepare(data, output, cases, archived_plan, *, plateau=False):
     manifest["metadata"]["root_directory"] = str(output)
     manifest["metadata"]["artifacts_directory"] = str(output / "artifacts")
     correlator_jobs = manifest["stages"]["correlator_analysis"]["jobs"]
-    if plateau:
-        fitted, = correlator_jobs
-        window, = fitted["pt3_windows"]
-        tsep, = window["tsep_ls"]
-        correlator_jobs[0] = {
-            "id": fitted["id"], "analysis_method": "gpd_decomposition", "component": fitted["component"],
-            "tsep": tsep, "tau_cut": window["tau_cut"], **fitted["decompose_gpd"], "inputs": fitted["inputs"],
-        }
     ca_inputs = correlator_jobs[0]["inputs"]
     ca_inputs["correlators"] = [{"json": descriptor.name, "id": row["id"]} for row in selected]
     manifest["stages"]["renormalization"]["jobs"][0]["inputs"]["z_factor"] = {"file": str(table)}
@@ -135,13 +127,11 @@ def main():
     parser.add_argument("--cases", type=int, nargs="+", choices=range(1, 9), default=[1])
     parser.add_argument("--use-archived-draws", action="store_true",
                         help="replay verified archived draws on the ordinary smoke x grid")
-    parser.add_argument("--plateau", action="store_true", help="select the archived ratio-plateau estimator")
     args = parser.parse_args()
     if len(args.cases) != len(set(args.cases)):
         parser.error("--cases must be unique")
     try:
-        print(prepare(args.data.resolve(), args.output.resolve(), args.cases, args.use_archived_draws,
-                      plateau=args.plateau))
+        print(prepare(args.data.resolve(), args.output.resolve(), args.cases, args.use_archived_draws))
     except (OSError, KeyError, TypeError, ValueError) as exc:
         parser.exit(1, f"Q200 preflight: {exc}\n")
 

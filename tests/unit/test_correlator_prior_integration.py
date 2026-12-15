@@ -196,14 +196,14 @@ def test_matrix_candidate_grid_preserves_paired_nonbreit_windows(tmp_path, monke
         fitting_form="NonBreit",
         fit_scope=["2pt+3pt_over_2pt"],
         nstate={"2pt": [1], "3pt_over_2pt": [1]},
-        pt2_windows_by_state=[expected],
+        pt2_windows_non_forward=[expected],
         tune_z_values=[1],
     )
     context = _context(tmp_path, settings, records)
     calls = []
 
     def capture(_correlators, **kwargs):
-        calls.append(kwargs["pt2_windows_by_state"])
+        calls.append(kwargs["pt2_windows_non_forward"])
         return None, {"Q": 0.8, "chi2_dof": 1.0, "n_data": 30, "n_params": 5, "logGBF": -2.0}
 
     monkeypatch.setattr(_fit_matrix, "fit_matrix_element_samples", capture)
@@ -213,7 +213,67 @@ def test_matrix_candidate_grid_preserves_paired_nonbreit_windows(tmp_path, monke
     assert context.state["matrix_element_candidates"][0]["window"]["pt2_by_state"] == expected
 
 
-def test_nonbreit_preflight_filters_only_the_time_window_for_each_state(tmp_path, monkeypatch):
+def test_gpd_preflight_reorders_values_by_configuration_id_and_rejects_mismatch(tmp_path, monkeypatch):
+    import json
+
+    from lamet_agent.data import EnsembleInfo
+    from lamet_agent.stages.correlator_analysis import _input
+
+    descriptor = tmp_path / "correlators.json"
+    records = [
+        {"id": "a", "correlator_type": "two_point",
+         "selectors": {"resample_group": "g", "configuration_ids": ["c2", "c1", "c3"]},
+         "source_momentum": [0, 0, 0], "sink_momentum": [0, 0, 0]},
+        {"id": "b", "correlator_type": "two_point",
+         "selectors": {"resample_group": "g", "configuration_ids": ["c1", "c3", "c2"]},
+         "source_momentum": [0, 0, 0], "sink_momentum": [0, 0, 0]},
+    ]
+    descriptor.write_text(json.dumps({"correlators": records}), encoding="utf-8")
+    ensemble = EnsembleInfo(series="s", id="e", a_s=0.1, a_t=0.1, L_s=8, L_t=16, m_pi=0.2)
+    arrays = {
+        "a": np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]),
+        "b": np.array([[11.0, 12.0], [13.0, 14.0], [15.0, 16.0]]),
+    }
+
+    def load(_path, *, selected_ids):
+        key = next(iter(selected_ids))
+        item = EnsembleData(ensemble, "raw", list(arrays[key]), ["t"], {"t": [0, 1]}, attrs={}, name=key)
+        return {"correlators": {key: item}}
+
+    seen = {}
+
+    def capture_finite(data, _params):
+        seen[data.name] = np.asarray(data.values).copy()
+        return np.ones(data.n_sample, dtype=bool)
+
+    monkeypatch.setattr(_input, "load_descriptor", load)
+    monkeypatch.setattr(_input, "_finite_fit_configurations", capture_finite)
+    document = {
+        "metadata": {"bin_size": 1},
+        "stages": {"correlator_analysis": {"defaults": {
+            "analysis_method": "lsqfit", "fit_scope": ["2pt"],
+            "pt2_windows": [{"tmin": 0, "tmax": 2}],
+            "pt2_windows_non_forward": [{
+                "initial": {"tmin": 0, "tmax": 2}, "final": {"tmin": 0, "tmax": 2},
+            }],
+            "decompose_gpd": {"nucleon_mass_lattice": 0.5},
+        }, "jobs": [{
+            "id": key, "inputs": {"correlators": [{"json": str(descriptor), "id": key}]}
+        } for key in ("a", "b")]}}
+    }
+
+    group = _input.prepare_resampling_groups(document, tmp_path)["g"]
+    assert group["configuration_ids"] == ["c2", "c1", "c3"]
+    np.testing.assert_array_equal(seen["a"], arrays["a"])
+    np.testing.assert_array_equal(seen["b"], arrays["b"][[2, 0, 1]])
+
+    records[1]["selectors"]["configuration_ids"] = ["c4", "c3", "c2"]
+    descriptor.write_text(json.dumps({"correlators": records}), encoding="utf-8")
+    with pytest.raises(ValueError, match="inconsistent configuration ordering"):
+        _input.prepare_resampling_groups(document, tmp_path)
+
+
+def test_nonbreit_preflight_filters_common_and_state_specific_windows(tmp_path, monkeypatch):
     import json
     from lamet_agent.stages.correlator_analysis import _input
 
@@ -221,21 +281,57 @@ def test_nonbreit_preflight_filters_only_the_time_window_for_each_state(tmp_path
     data = {"i": sample["c2"], "f": sample["c2"].copy(), "three": sample["c3"]}
     data["f"].values[0, 2] = np.nan  # in the initial window only
     data["f"].values[1, 7] = np.nan  # in the final window
+    data["i"].values[0, 7] = np.nan  # final-state window when this momentum is shared across cases
+    data["reverse"] = sample["c3"].copy()
     source, sink = [0, 0, 2], [1, 0, 2]
     records = [
         {"id": key, "correlator_type": value.attrs["correlator_type"],
-         "source_momentum": sink if key == "f" else source,
-         "sink_momentum": source if key == "i" else sink, "selectors": {"resample_group": "shared"}}
+         "source_momentum": sink if key in ("f", "reverse") else source,
+         "sink_momentum": source if key in ("i", "reverse") else sink, "selectors": {"resample_group": "shared"}}
         for key, value in data.items()
     ]
     (tmp_path / "c.json").write_text(json.dumps({"correlators": records}))
     monkeypatch.setattr(_input, "load_descriptor",
                         lambda path, selected_ids: {"correlators": {key: data[key] for key in selected_ids}})
     job = {"id": "test", "fitting_form": "NonBreit", "fit_scope": ["2pt+3pt"], "component": "re",
-           "pt2_windows_by_state": [{"initial": {"tmin": 2, "tmax": 5}, "final": {"tmin": 6, "tmax": 9}}],
+           "pt2_windows": [{"tmin": 2, "tmax": 5}],
+           "pt2_windows_non_forward": [{"initial": {"tmin": 2, "tmax": 5}, "final": {"tmin": 6, "tmax": 9}}],
            "inputs": {"correlators": [{"json": "c.json", "id": key} for key in data]}}
     document = {"metadata": {"bin_size": 1}, "stages": {"correlator_analysis": {"jobs": [job]}}}
-    assert _input.prepare_resampling_groups(document, tmp_path)["shared"]["excluded_indices"] == [1]
+    assert _input.prepare_resampling_groups(document, tmp_path)["shared"]["excluded_indices"] == [0, 1]
+
+
+def test_nonbreit_public_fit_rejects_misaligned_resample_ids():
+    from copy import deepcopy
+
+    records = _correlators()
+    initial = deepcopy(records["c2"])
+    final = deepcopy(records["c2"])
+    three = deepcopy(records["c3"])
+    initial.array.attrs.update(source_momentum="[1,0,0]", sink_momentum="[1,0,0]")
+    final.array.attrs.update(source_momentum="[0,0,1]", sink_momentum="[0,0,1]", resample_id="other-draws")
+    three.array.attrs.update(source_momentum="[1,0,0]", sink_momentum="[0,0,1]")
+
+    with pytest.raises(ValueError, match="share one nonempty resample_id"):
+        physics.fit_matrix_element_samples(
+            {"initial": initial, "final": final, "three": three},
+            fitting_form="NonBreit",
+            fit_scope=["2pt+3pt_over_2pt"],
+            components="both",
+            tmin=2,
+            tmax=7,
+            pt2_windows_non_forward={"initial": {"tmin": 2, "tmax": 7}, "final": {"tmin": 2, "tmax": 7}},
+            tsep_values=[8],
+            tau_min=2,
+            n_states={"2pt": 1, "3pt_over_2pt": 1},
+            prior_width=1.0,
+            correlator_rescale=100.0,
+            svdcut=1e-8,
+            posterior_prior_error_scale=4.0,
+            sample_error_mode="variance",
+            workers=1,
+            fit_samples=False,
+        )
 
 
 def test_public_qda_wrapper_routes_authored_priors_and_sample_mode(monkeypatch):
@@ -335,6 +431,31 @@ def test_complete_spectrum_priors_bypass_model_for_full_authored_grid(tmp_path):
     assert len(suggestion["candidates"]) == 8
     assert {(item["tmin"], item["n_states"], item["prior_width"]) for item in suggestion["candidates"]} == {
         (time, count, width) for time in (2, 3) for count in (1, 2) for width in (1.0, 2.0)
+    }
+    assert context.state["fit_parameter_provenance"][0]["source"] == "manifest"
+
+
+def test_authored_nonforward_window_and_tune_values_bypass_model():
+    from types import SimpleNamespace
+
+    from lamet_agent.stages.correlator_analysis.ask import initial
+
+    pair = {"initial": {"tmin": 3, "tmax": 10}, "final": {"tmin": 3, "tmax": 10}}
+    context = SimpleNamespace(
+        params={
+            "fit_scope": ["2pt+3pt_over_2pt"],
+            "pt2_windows": None,
+            "pt2_windows_non_forward": [pair],
+            "pt3_windows": [{"tsep_ls": [10], "tau_cut": 3}],
+            "tune_z_values": [2, 4, 8],
+        },
+        state={},
+    )
+
+    assert initial(context, object()) == {
+        "pt2_windows": [],
+        "pt3_windows": [{"tsep_ls": [10], "tau_cut": 3}],
+        "tune_z_values": [2, 4, 8],
     }
     assert context.state["fit_parameter_provenance"][0]["source"] == "manifest"
 

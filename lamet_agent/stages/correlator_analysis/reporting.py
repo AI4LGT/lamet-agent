@@ -83,24 +83,43 @@ The selected time window is applied to every production sample.
 """.strip()
 
 
-_GPD_DECOMPOSITION_METHOD = r"""
-The nucleon GPD path extracts projected matrix elements with a symmetric
-plateau or a joint NonBreit fit of two-point correlators and three-point
-ratios. The joint fit ranks candidates at the tuning separations and fits
-all measured separations with the selected parameters. The operator phase
-is applied before solving the 16-channel system per replica, case, flavor,
-direction and z.
-The selected H and E combinations must lie in each case's identifiable row
-space. The two directions and selected equivalent momentum cases are
-combined with the authored phases and positive-boost convention.
-
-Plateau and case-consistency diagnostics test contrasts against a constant.
-Their effective degrees of freedom equal the retained contrast covariance
-rank. Eigenvalues at or below the larger of the squared numerical scale
-tolerance and 1e-12 of the largest eigenvalue are discarded. Resolved mean
-contrasts in those directions count as incompatible. The p-value count
-covers compatible comparisons with positive effective degrees of freedom.
-The z=0 centers and errors use the selected sample error mode.
+_GPD_PROJECTION_METHOD = r"""
+The nucleon GPD path uses the shared joint NonBreit least-squares fit for the
+two-point correlators and projected three-point ratios. For each replica,
+case, flavor, direction and z, the fitted projected matrix elements satisfy
+$\Pi_\alpha(z)=\sum_k C_{\alpha k}(P_i,P_f,m_N,z)A_k(z)$; explicit powers
+of the Wilson-line coordinate enter both the channel matrix and the H/E
+projection at that z. At zero skewness the Lorentz-invariant choice gives
+$H=A_1$ and $E=-A_1+2A_5+2(z/a)(aP_z)A_6$. The requested H/E combinations
+are formed only when they lie in the identifiable row space of the projected
+coefficient matrix. The operator phase is applied before this
+decomposition. The $z+$ lane uses $+z/a$ in the channel coefficients and the
+$z-$ lane uses $-z/a$; after any configured amplitude phase, the $z-$ amplitude
+is mapped to the $z+$ convention with the PT signs
+$(+,-,+,-,+,-,+,-)$ from Appendix B, Eq. (B22), before direction averaging.
+The descriptor's `plus` and `minus` labels are interpreted as signed spatial
+Wilson-line displacements; the packed source file records these lane labels but
+does not record whether the producer applied a prior sign, phase, or conjugation
+map, so that upstream provenance remains unverified.
+Equivalent cases are averaged only after their kinematics agree. The fit uses the manifest's common
+candidate selection, time windows, state counts, priors and resampling plan;
+candidate quality and rejected fits are listed below. This extraction does
+not independently establish control of excited-state effects, and an
+unidentifiable amplitude is not supplied by the decomposition. Before cases
+are averaged, their source/sink momenta and dispersion-derived $Q^2$ and
+longitudinal $\xi$ are checked for consistency. A separate $z=0$ phase
+diagnostic compares the projected-amplitude imaginary part with and without
+the configured $i$ correction. The nucleon dispersion relation built from
+`nucleon_mass_lattice` supplies the energies in both the projection coefficients
+and $t$; the general `t_energy_source` setting applies to non-forward fits
+without this decomposition.
+The alternative `standard` choice uses the asymmetric-frame $\gamma^0$
+projections of Eqs. (46)-(47), including their $z$-dependent $A_4$, $A_6$,
+and $A_8$ coefficients; the selected definition is recorded with the result.
+The current coefficient interface is restricted to the validated Q200 orbit
+with $P_f^\\perp=0$ and $\\xi=0$; symmetric-frame and general nonzero-$\\xi$
+decomposition are not implemented. Here `fitting_form="Breit"` denotes equal
+source and sink momenta, not an equal-energy nonforward Breit frame.
 """.strip()
 
 _TMDWF_METHOD = r"""
@@ -134,7 +153,6 @@ R_{\rm FH}(t)=\frac{S(t+\Delta t)-S(t)}{\Delta t}.$$
 """.strip()
 
 
-_CHI2_DOF_XLIM_MAX = 4.0
 
 _LANCZOS_METHOD = r"""
 The Lanczos branch constructs the transfer-matrix Krylov problem directly from
@@ -166,8 +184,6 @@ def _scope_name(scope: object) -> str:
 
 
 def _method_name(method: object, scope: object) -> str:
-    if str(method) == "gpd_decomposition":
-        return "nucleon GPD amplitude decomposition"
     if str(method) == "lanczos":
         return f"Lanczos {_scope_name(scope)} extraction"
     return f"{_scope_name(scope)} fit"
@@ -286,7 +302,7 @@ def _method_lines(records: tuple[StageReportRecord, ...]) -> list[str]:
     if any(record.params.get("analysis_method") == "lanczos" for record in records):
         lines.extend([_LANCZOS_METHOD, ""])
     if any(record.summary.get("result") == "gpd_h_e" for record in records):
-        lines.extend([_GPD_DECOMPOSITION_METHOD, ""])
+        lines.extend([_GPD_PROJECTION_METHOD, ""])
     return lines
 
 
@@ -317,18 +333,12 @@ def _sample_quality_lines(records: tuple[StageReportRecord, ...], artifact_direc
         "",
     ]
     pooled_values = np.concatenate([values for _label, values in chi2_series])
-    visible = pooled_values[pooled_values <= _CHI2_DOF_XLIM_MAX]
-    if visible.size:
-        low = float(np.min(visible))
-        high = float(np.max(visible))
-        bin_source = visible
-    else:
-        low, high = 0.0, _CHI2_DOF_XLIM_MAX
-        bin_source = pooled_values
+    low = float(np.min(pooled_values))
+    high = float(np.max(pooled_values))
     if high <= low:
         padding = 0.05 if low == 0.0 else abs(low) * 0.05
-        low, high = low - padding, min(high + padding, _CHI2_DOF_XLIM_MAX)
-    automatic = max(1, int(np.histogram_bin_edges(bin_source, bins="auto").size - 1))
+        low, high = max(0.0, low - padding), high + padding
+    automatic = max(1, int(np.histogram_bin_edges(pooled_values, bins="auto").size - 1))
     bins = np.linspace(low, high, max(1, int(np.round(automatic * 1.5))) + 1)
     start_plot()
     for index, (label, values) in enumerate(chi2_series):
@@ -341,7 +351,7 @@ def _sample_quality_lines(records: tuple[StageReportRecord, ...], artifact_direc
     configure_plot(
         xlabel=r"$\chi^2/\mathrm{d.o.f.}$",
         ylabel="Counts",
-        xlim=(float(bins[0]) - padding, min(float(bins[-1]) + padding, _CHI2_DOF_XLIM_MAX)),
+        xlim=(max(0.0, float(bins[0]) - padding), float(bins[-1]) + padding),
         legend=True,
     )
     chi2_pdf = artifact_directory / "plots" / "sample_fit_quality_chi2.pdf"
@@ -621,7 +631,7 @@ def _application_summary_lines(record: StageReportRecord) -> list[str]:
         f"Sample statistics use all production fits for the selected window; "
         f"Q values below {q_threshold:g} are retained and reported as low-quality samples."
     )
-    return [
+    lines = [
         "### Full-z Application Fit Summary",
         "",
         sample_note,
@@ -631,6 +641,35 @@ def _application_summary_lines(record: StageReportRecord) -> list[str]:
         "|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         *rows,
     ]
+    if isinstance(application, Mapping) and application.get("phase_diagnostics") is not None:
+        phase = application["phase_diagnostics"]
+        cases = application.get("case_kinematics", {})
+        consistency = application.get("case_consistency", [])
+        consistency_rows = [
+            f"| {item['gpd']} | {item['flavor']} | {item['part']} | {format_value(item['z'])} | "
+            f"{format_value(item['chi2'])}/{item['dof']} | {item['incompatible_null_modes']} |"
+            for item in consistency if isinstance(item, Mapping)
+        ]
+        lines.extend([
+            "",
+            "### GPD Phase and Case Consistency",
+            "",
+            "The phase diagnostic compares the fraction of z=0 projected amplitudes with imaginary part above 3σ, "
+            "with and without the configured i-phase correction. The case check compares H/E real and imaginary "
+            "samples across equivalent cases for 0 < z/a ≤ 8; it is a consistency diagnostic.",
+            "",
+            f"- Phase diagnostic: {format_value(phase)}",
+            f"- Per-case kinematics: {format_value(cases)}",
+            f"- Case-consistency points: {len(consistency)}",
+        ])
+        if consistency_rows:
+            lines.extend([
+                "",
+                "| GPD | flavor | component | z/a | chi2/dof | incompatible null modes |",
+                "|---|---|---|---:|---:|---:|",
+                *consistency_rows,
+            ])
+    return lines
 
 
 def _artifact_summary_lines(record: StageReportRecord, stage_directory: Path) -> list[str]:
@@ -826,6 +865,7 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
         "",
     ]
     lines.extend(_method_lines(records))
+    has_gpd = any(str(output_attrs(record).get("target_observable", "")).lower() == "gpd" for record in records)
     has_lsqfit = any(record.params.get("analysis_method") == "lsqfit" for record in records)
     summary_header = (
         "| job | fit method | selected fit/configuration | prior width | center Q | center chi2/dof | samples |"
@@ -883,7 +923,14 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
                     if scan_axis == "Pz"
                     else r"$z~/~a$"
                 ),
-                ylabel="bare matrix element",
+                ylabel=(
+                    "GPD H/E"
+                    if any(record.summary.get("result") == "gpd_h_e" for record in records)
+                    else "bare matrix element"
+                ),
+                legend_below=has_gpd,
+                scale_gpd_z_by_spacing=scan_axis is None,
+                separate_zero_transfer=scan_axis is None and has_gpd,
             ),
             "",
             "## Sample Fit Quality",
@@ -1048,6 +1095,47 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
                     *_lanczos_configuration_lines(record),
                 ]
             )
+        q2_value = -float(attrs["t_gev2"]) if attrs.get("t_gev2") is not None else None
+        q2_text = format_value(0.0 if q2_value == 0.0 else q2_value) if q2_value is not None else "n/a"
+        xi_text = "undefined" if attrs.get("xi") is None else format_value(attrs.get("xi"))
+        gpd_context = []
+        if str(attrs.get("target_observable", "")).lower() == "gpd":
+            gpd_context = [
+                f"- GPD transfer: $Q^2=-t={q2_text}$ GeV$^2$",
+                f"- GPD skewness: $\\xi={xi_text}$",
+            ]
+            if attrs.get("he_definition") is not None:
+                if attrs.get("source_momentum") is not None and attrs.get("sink_momentum") is not None:
+                    gpd_context.append(
+                        f"- Initial/final momentum (lattice units): `{attrs.get('source_momentum')}` / "
+                        f"`{attrs.get('sink_momentum')}`"
+                    )
+                if attrs.get("transfer_momentum_gev") is not None:
+                    gpd_context.append(
+                        f"- Transfer momentum $\\mathbf{{Q}}$ (GeV): `{attrs.get('transfer_momentum_gev')}`"
+                    )
+                if attrs.get("gpd_case_momenta") is not None:
+                    gpd_context.extend(
+                        [
+                            f"- Case momenta (lattice units): `{attrs.get('gpd_case_momenta')}`",
+                            f"- Case coverage: `{attrs.get('gpd_case_coverage')}` "
+                            f"({attrs.get('gpd_case_count')} selected cases)",
+                        ]
+                    )
+                if attrs.get("he_definition") is not None and attrs.get("nucleon_mass_lattice") is not None:
+                    gpd_context.append(
+                        f"- H/E definition: `{attrs.get('he_definition')}`; nucleon mass: "
+                        f"$m_N a={format_value(attrs.get('nucleon_mass_lattice'))}$"
+                    )
+                if attrs.get("i_phase_correction") is not None and attrs.get("amplitude_phase") is not None:
+                    gpd_context.append(
+                        f"- Phase switches: `i_phase_correction={bool(attrs.get('i_phase_correction'))}`, "
+                        f"`amplitude_phase={bool(attrs.get('amplitude_phase'))}`"
+                    )
+                fit_line = f"- Matrix-element fit: `{attrs.get('method')}` ({attrs.get('fitting_form')}) + `decompose_gpd`"
+                if attrs.get("gpd_fit_candidate") is not None:
+                    fit_line += f"; candidate `{attrs.get('gpd_fit_candidate')}`"
+                gpd_context.append(fit_line)
         lines.extend(
             [
                 "",
@@ -1056,6 +1144,7 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
                 f"- Ensemble: {_ensemble_text(record)}",
                 f"- Momentum: {format_value(attrs.get('momentum_gev'))} GeV",
                 f"- Lattice spacing: {format_value(record.output.ensemble.a_s)} fm",
+                *gpd_context,
                 f"- Output grid: {output_grid}",
                 "",
                 "### Figures",

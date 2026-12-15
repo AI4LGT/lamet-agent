@@ -2,7 +2,7 @@
 
 A dataset path may contain coordinate placeholders such as ``{tsep}`` and
 ``{z}``.  ``dataset_dims`` states the leaf-array axis order explicitly; the
-loader never guesses axes from shapes. For ``analysis_method=gpd_decomposition``,
+loader never guesses axes from shapes. For ``lsqfit`` with ``decompose_gpd``,
 raw three-point records use dimensions ``configuration,tau,z,packed_component``
 with ``packed_component=[0,1,2,3,4,5,6,7]`` and selectors ``gpd_case``,
 ``projector``, ``gamma``, and ``stout``. Standard two-point records have equal
@@ -23,7 +23,6 @@ from typing import Any
 import numpy as np
 
 from lamet_agent.data import EnsembleData, EnsembleInfo
-from lamet_agent.stages.correlator_analysis._gpd_input import decomposition_settings
 
 
 def _c32p23_input_transform(values, record, ensemble):
@@ -614,7 +613,7 @@ def _finite_fit_configurations(data: EnsembleData, params: dict[str, Any]) -> np
     complex_arithmetic = params.get("tmd_phase_rotation") or bool(
         scopes & {"3pt_over_2pt", "3pt_over_3pt", "FH", "wf_over_2pt"}
     )
-    if not complex_arithmetic and decomposition_settings(params) is None:
+    if not complex_arithmetic and params.get("decompose_gpd") is None:
         if params.get("component") == "re":
             values = values.real
         elif params.get("component") == "im":
@@ -634,7 +633,7 @@ def prepare_resampling_groups(document: dict[str, Any], root: Path) -> dict[str,
     exclusion_reasons: dict[str, dict[str, list[dict[str, str]]]] = {}
     for job in block.get("jobs", []):
         params = {**block.get("defaults", {}), **job}
-        gpd_decomposition = decomposition_settings(params) is not None
+        gpd_enabled = params.get("decompose_gpd") is not None
         sources = []
         for source in job.get("inputs", {}).get("correlators", []):
             path = Path(source["json"])
@@ -644,10 +643,13 @@ def prepare_resampling_groups(document: dict[str, Any], root: Path) -> dict[str,
             records = json.loads(path.read_text(encoding="utf-8"))["correlators"]
             record = next(record for record in records if record["id"] == source["id"])
             sources.append((path, record))
-        state_windows = params.get("pt2_windows_by_state")
+        state_windows = params.get("pt2_windows_non_forward")
         if state_windows:
             initial_momenta = {
                 tuple(record["source_momentum"]) for _, record in sources if record["correlator_type"] == "three_point"
+            }
+            final_momenta = {
+                tuple(record["sink_momentum"]) for _, record in sources if record["correlator_type"] == "three_point"
             }
         for path, record in sources:
             group = record.get("selectors", {}).get("resample_group")
@@ -672,7 +674,7 @@ def prepare_resampling_groups(document: dict[str, Any], root: Path) -> dict[str,
             if group in groups:
                 earlier = groups[group]
                 same_ids = earlier["all_configuration_ids"] == identities
-                if gpd_decomposition and explicit and earlier["explicit_ids"]:
+                if gpd_enabled and explicit and earlier["explicit_ids"]:
                     same_ids = set(earlier["all_configuration_ids"]) == set(identities)
                 if not same_ids or earlier["geometry"] != geometry or earlier["explicit_ids"] != explicit:
                     raise ValueError(f"resample_group '{group}' has inconsistent configuration ordering or lattice")
@@ -685,7 +687,7 @@ def prepare_resampling_groups(document: dict[str, Any], root: Path) -> dict[str,
                 }
                 masks[group] = np.ones(count, dtype=bool)
                 exclusion_reasons[group] = {}
-            if gpd_decomposition and explicit:
+            if gpd_enabled and explicit:
                 order = [identities.index(identity) for identity in groups[group]["canonical_configuration_ids"]]
                 data = EnsembleData(
                     data.ensemble,
@@ -699,8 +701,18 @@ def prepare_resampling_groups(document: dict[str, Any], root: Path) -> dict[str,
                 identities = groups[group]["canonical_configuration_ids"]
             fit_params = params
             if state_windows and record["correlator_type"] == "two_point":
-                state = "initial" if tuple(record["sink_momentum"]) in initial_momenta else "final"
-                fit_params = {**params, "pt2_windows": [pair[state] for pair in state_windows]}
+                momentum = tuple(record["sink_momentum"])
+                windows = []
+                windows.extend(
+                    pair[state]
+                    for pair in state_windows
+                    for state, momenta in (("initial", initial_momenta), ("final", final_momenta))
+                    if momentum in momenta and pair[state] not in windows
+                )
+                fit_params = {
+                    **params,
+                    "pt2_windows": windows,
+                }
             finite = _finite_fit_configurations(data, fit_params)
             masks[group] &= finite
             for index in np.flatnonzero(~finite):
@@ -779,7 +791,7 @@ def ensure_raw_correlators(
         elif current_ensemble != ensemble or current_count != configuration_count:
             raise ValueError("selected correlators must share one ensemble and configuration count")
         for identifier, value in loaded["correlators"].items():
-            if decomposition_settings(context.params) is not None:
+            if context.params.get("decompose_gpd") is not None:
                 selectors = next(record for record in descriptor["correlators"] if record["id"] == identifier)[
                     "selectors"
                 ]
@@ -820,7 +832,7 @@ def ensure_raw_correlators(
         if group not in groups:
             raise ValueError(f"resampling group '{group}' was not preflighted")
         plan = groups[group]
-        if decomposition_settings(context.params) is not None:
+        if context.params.get("decompose_gpd") is not None:
             canonical_ids = plan["canonical_configuration_ids"]
             for identifier, value in selected.items():
                 identities = records[identifier].get("selectors", {}).get("configuration_ids")

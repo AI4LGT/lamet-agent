@@ -125,14 +125,11 @@ def _write_sample0_plot(
         x = np.asarray(item["x"], dtype=float)
         fit_x = np.asarray(item["fit_x"], dtype=float)
         fit_x_values.extend(fit_x.tolist())
-        series_label = str(item["label"])
-        if kinematic_label:
-            series_label = f"{series_label}, {kinematic_label}"
         errorline(
             x,
             gv.gvar(np.asarray(item["y"], dtype=float), np.asarray(item["yerr"], dtype=float)),
             color=color,
-            label=series_label,
+            label=str(item["label"]),
         )
         errorband(
             fit_x,
@@ -141,11 +138,7 @@ def _write_sample0_plot(
         )
     if fit_x_values:
         plateau_x = np.asarray([min(fit_x_values), max(fit_x_values)], dtype=float)
-        plateau_label = (
-            f"Sample-0 fit matrix element, {kinematic_label}"
-            if kinematic_label
-            else "Sample-0 fit matrix element"
-        )
+        plateau_label = "Sample-0 fit matrix element"
         errorband(
             plateau_x,
             gv.gvar(
@@ -163,6 +156,7 @@ def _write_sample0_plot(
         ylabel=ylabel,
         ylim=_sample0_ylim(payload),
         legend=True,
+        legend_below=True,
         title=(
             f"{job_id}: sample 0, z={payload['z']:g}, {kinematic_label}"
             if kinematic_label
