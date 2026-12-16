@@ -71,8 +71,8 @@ def _decode_response(raw: Any):
 _OPENAI_COMPATIBLE_API = {
     "openai": ("https://api.openai.com/v1/", "OPENAI_API_KEY"),
     "anthropic": ("https://api.anthropic.com/v1/", "ANTHROPIC_API_KEY"),
-    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/", "GEMINI_API_KEY"),
-    "grok": ("https://api.x.ai/v1", "GROK_API_KEY"),
+    "google": ("https://generativelanguage.googleapis.com/v1beta/openai/", "GOOGLE_API_KEY"),
+    "xai": ("https://api.x.ai/v1", "XAI_API_KEY"),
     "deepseek": ("https://api.deepseek.com/", "DEEPSEEK_API_KEY"),
 }
 

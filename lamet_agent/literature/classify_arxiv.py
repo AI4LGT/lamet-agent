@@ -376,7 +376,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-chars", type=int, default=80_000)
     args = parser.parse_args(argv)
 
-    inspire_records = json.loads(args.input.read_text(encoding="utf-8"))
+    inspire_records = json.loads(args.input.read_bytes())
     papers = []
     seen = set()
     for record in inspire_records:
@@ -404,7 +404,7 @@ def main(argv: list[str] | None = None) -> int:
 
     classified = {}
     if args.output.exists():
-        existing = json.loads(args.output.read_text(encoding="utf-8"))
+        existing = json.loads(args.output.read_bytes())
         if existing.get("schema_version") == SCHEMA_VERSION:
             classified = {paper["arxiv_id"]: paper for paper in existing.get("papers", [])}
         elif not args.force:

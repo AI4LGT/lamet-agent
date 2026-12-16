@@ -1,4 +1,4 @@
-"""Plain JSON manifest loading, contract evaluation, and ordered job views."""
+"""JSON5 and YAML manifest I/O, contract evaluation, and ordered job views."""
 
 from __future__ import annotations
 
@@ -7,9 +7,18 @@ import importlib.util
 import json
 import re
 from dataclasses import dataclass, field
+from io import StringIO
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Literal, Mapping, Sequence
+
+import pyjson5
+from ruamel.yaml import YAML, YAMLError, __with_libyaml__
+from ruamel.yaml.composer import ComposerError
+from ruamel.yaml.constructor import SafeConstructor
+from ruamel.yaml.nodes import ScalarNode
+from ruamel.yaml.parser import Parser
+from ruamel.yaml.scanner import ScannerError
 
 from .contract import (
     CheckContext,
@@ -24,55 +33,6 @@ from .contract import (
 )
 
 _SAFE_STAGE = re.compile(r"^[a-z][a-z0-9_]*$")
-
-
-def _strip_json_comments(text: str) -> str:
-    """Remove JSONC comments while preserving strings and source positions."""
-    output = list(text)
-    index = 0
-    in_string = False
-    escaped = False
-    while index < len(text):
-        character = text[index]
-        if in_string:
-            if escaped:
-                escaped = False
-            elif character == "\\":
-                escaped = True
-            elif character == '"':
-                in_string = False
-            index += 1
-            continue
-        if character == '"':
-            in_string = True
-            index += 1
-            continue
-        if character != "/" or index + 1 >= len(text):
-            index += 1
-            continue
-        marker = text[index + 1]
-        if marker == "/":
-            output[index] = output[index + 1] = " "
-            index += 2
-            while index < len(text) and text[index] not in "\r\n":
-                output[index] = " "
-                index += 1
-            continue
-        if marker == "*":
-            start = index
-            output[index] = output[index + 1] = " "
-            index += 2
-            while index + 1 < len(text) and text[index : index + 2] != "*/":
-                if text[index] not in "\r\n":
-                    output[index] = " "
-                index += 1
-            if index + 1 >= len(text):
-                raise json.JSONDecodeError("Unterminated block comment", text, start)
-            output[index] = output[index + 1] = " "
-            index += 2
-            continue
-        index += 1
-    return "".join(output)
 
 
 def _nonnegative(value: int) -> bool:
@@ -348,15 +308,128 @@ def _check_manifest_relations(context: CheckContext) -> list[Issue]:
 _BASE_CHECKS = (_check_manifest_relations,)
 
 
+def _is_yaml(path: Path) -> bool:
+    return path.suffix.lower() in {".yaml", ".yml"}
+
+
+def _check_yaml_value(value: Any, ancestors: tuple[int, ...] = ()) -> None:
+    """Keep YAML values compatible with JSON Pointer, patches and LLM messages."""
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return
+    if id(value) in ancestors:
+        raise ValueError("recursive YAML aliases are unsupported")
+    if isinstance(value, dict):
+        if not all(isinstance(key, str) for key in value):
+            raise ValueError("YAML mapping keys must be strings; quote numeric keys")
+        children = value.values()
+    elif isinstance(value, list):
+        children = value
+    else:
+        raise ValueError(f"unsupported YAML value of type {type(value).__name__}; quote it to use a string")
+    for child in children:
+        _check_yaml_value(child, (*ancestors, id(value)))
+
+
+class _ConfigConstructor(SafeConstructor):
+    """Detect JSON5 syntax that YAML would silently consume as unquoted text."""
+
+    ambiguous = False
+
+    def construct_scalar(self, node: ScalarNode) -> str:
+        value = super().construct_scalar(node)
+        # For example, YAML reads {workers:12} as a null-valued key named "workers:12".
+        if not node.style and (
+            ":" in value or "//" in value or "/*" in value or value.lstrip("+-") in {"NaN", "Infinity"}
+        ):
+            self.ambiguous = True
+        return value
+
+
+if __with_libyaml__:
+    from ruamel.yaml import CSafeLoader
+
+    # ruamel.yaml 0.19.1 exposes clibz via CSafeLoader but not YAML(typ="safe").
+    class _ConfigLoader(_ConfigConstructor, CSafeLoader):
+        processing_version = (1, 2)
+
+
+def _load_yaml(text: str) -> tuple[Any, bool]:
+    # Directives can follow comments and require the version-aware Python parser.
+    if __with_libyaml__ and not re.search(r"^%", text, re.MULTILINE):
+        loader = _ConfigLoader(text)
+        try:
+            return loader.get_single_data(), loader.ambiguous
+        except (ScannerError, ComposerError):
+            # libyaml rejects some unquoted URLs in flow mappings and reused anchors.
+            pass
+        finally:
+            loader.dispose()
+
+    yaml = YAML(typ="safe")
+    yaml.Parser = Parser
+    yaml.Constructor = _ConfigConstructor
+    return yaml.load(text), yaml.constructor.ambiguous
+
+
+def _read_config(path: Path) -> Any:
+    """Read YAML first, including in existing JSON-named resource files."""
+    text = path.read_text(encoding="utf-8-sig")
+    try:
+        document, ambiguous = _load_yaml(text)
+        _check_yaml_value(document)
+    except (YAMLError, ValueError, RecursionError) as yaml_error:
+        try:
+            return pyjson5.decode(text)
+        except pyjson5.Json5DecoderException as json_error:
+            # pyjson5 reports an approximate character offset and includes partial data in str(error).
+            message = json_error.message
+            if match := re.search(r"\bnear (\d+)\b", message):
+                offset = max(0, int(match[1]) - 1)
+                line = text.count("\n", 0, offset) + 1
+                column = offset - text.rfind("\n", 0, offset)
+                message = f"{path}:{line} column {column}: {message}"
+            raise ValueError(f"Invalid configuration in {path}. YAML: {yaml_error}\nJSON5: {message}") from None
+
+    if ambiguous and text.lstrip().startswith(("{", "[", "/")):
+        try:
+            return pyjson5.decode(text)
+        except pyjson5.Json5DecoderException:
+            pass
+    return document
+
+
+def _dump_manifest(document: dict[str, Any], path: Path) -> str:
+    """Use the destination format for both Plan saves and external editing."""
+    if not _is_yaml(path):
+        return json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+    return _dump_yaml(document)
+
+
+def _dump_yaml(document: Any, *, compact: bool = False) -> str:
+    # The round-trip emitter supports explicit anchors on repeated string values.
+    yaml = YAML(typ="rt" if compact else "safe")
+    yaml.default_flow_style = compact
+    yaml.sort_base_mapping_type_on_output = False
+    yaml.allow_unicode = True
+    if compact:
+        # In a list, an anchor before an unbraced pair would bind to its key.
+        yaml.brace_single_entry_mapping_in_flow_sequence = True
+        yaml.width = 240
+    else:
+        yaml.indent(mapping=2, sequence=4, offset=2)
+    output = StringIO()
+    yaml.dump(document, output)
+    return output.getvalue()
+
+
 def load_manifest(path: str | Path) -> Manifest:
-    """Parse one JSON or JSONC manifest and retain its resolved source path."""
+    """Parse one JSON5 or YAML manifest and retain its resolved source path."""
     manifest_path = Path(path).expanduser().resolve()
     if not manifest_path.is_file():
         raise ValueError(f"Manifest does not exist: {path}")
-    text = manifest_path.read_text(encoding="utf-8")
-    document = json.loads(_strip_json_comments(text))
+    document = _read_config(manifest_path)
     if not isinstance(document, dict):
-        raise ValueError("Manifest root must be a JSON object")
+        raise ValueError("Manifest root must be an object")
     return Manifest(manifest_path, document)
 
 

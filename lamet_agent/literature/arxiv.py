@@ -8,15 +8,16 @@ from lamet_agent.ui import log
 
 FALLBACK_PDF = False
 
-with open("inspirehep.json", "r", encoding="utf-8") as f:
+with open("inspirehep.json", "rb") as f:
     records = json.load(f)
-    arxiv_ids = [
-        {
-            "id": record["metadata"]["control_number"],
-            "arxiv_id": record["metadata"].get("arxiv_eprints", [{}])[0].get("value"),
-        }
-        for record in records
-    ]
+
+arxiv_ids = [
+    {
+        "id": record["metadata"]["control_number"],
+        "arxiv_id": record["metadata"].get("arxiv_eprints", [{}])[0].get("value"),
+    }
+    for record in records
+]
 
 os.makedirs("arxiv", exist_ok=True)
 with requests.Session() as session:
