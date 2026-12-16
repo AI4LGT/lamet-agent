@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -21,14 +22,16 @@ def catalog_path(context) -> Path:
 
 def load_catalog(context) -> list[dict[str, Any]]:
     path = catalog_path(context)
-    records = _read_config(path)["papers"]
     inspire = {}
     if context.params["catalog"] == "builtin":
-        for entry in _read_config(path.parent / "inspirehep.json"):
+        records = json.loads(path.read_bytes())["papers"]
+        for entry in json.loads(path.with_name("inspirehep.json").read_bytes()):
             metadata = entry.get("metadata", {})
             for eprint in metadata.get("arxiv_eprints", []):
                 if eprint.get("value"):
                     inspire[eprint["value"]] = metadata
+    else:
+        records = _read_config(path)["papers"]
 
     normalized = []
     for record in records:

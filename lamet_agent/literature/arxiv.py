@@ -1,15 +1,16 @@
+import json
 import os
 import time
-from pathlib import Path
 
 import requests
 
-from lamet_agent.manifest import _read_config
 from lamet_agent.ui import log
 
 FALLBACK_PDF = False
 
-records = _read_config(Path("inspirehep.json"))
+with open("inspirehep.json", "rb") as f:
+    records = json.load(f)
+
 arxiv_ids = [
     {
         "id": record["metadata"]["control_number"],

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from ruamel.yaml import YAML
+from ruamel.yaml.error import ReusedAnchorWarning
 
 import lamet_agent.plan.tools as planning_tools_package
 from lamet_agent.agent import create_session
@@ -522,6 +523,27 @@ def test_config_reader_handles_yaml_and_ambiguous_json5_by_content(tmp_path: Pat
     draft.write_text('{"metadata": {workers:12, "run_id":// name\n"test"}, stages: {},}', encoding="utf-8")
     assert load_manifest(draft).document == {"metadata": {"workers": 12, "run_id": "test"}, "stages": {}}
 
+    draft.write_text("{metadata: {run_id: https://example.test/path}, stages: {}}", encoding="utf-8")
+    assert load_manifest(draft).metadata["run_id"] == "https://example.test/path"
+
+    draft.write_text("{metadata: {workers: 12 /* workers */}, stages: {}}", encoding="utf-8")
+    assert load_manifest(draft).metadata["workers"] == 12
+
+
+def test_yaml_version_after_comment_controls_number_parsing(tmp_path: Path) -> None:
+    path = tmp_path / "draft.yaml"
+    path.write_text("# legacy settings\n%YAML 1.1\n---\nmetadata: {workers: 012}\nstages: {}\n", encoding="utf-8")
+    assert load_manifest(path).metadata["workers"] == 10
+
+
+def test_yaml_alias_uses_most_recent_anchor(tmp_path: Path) -> None:
+    path = tmp_path / "draft.yaml"
+    path.write_text("metadata: {a: &x [1], first: *x, b: &x [2], second: *x}\nstages: {}\n", encoding="utf-8")
+    with pytest.warns(ReusedAnchorWarning):
+        metadata = load_manifest(path).metadata
+    assert metadata["first"] == [1]
+    assert metadata["second"] == [2]
+
 
 def test_plan_compresses_repeated_inputs_and_issues_without_changing_the_draft(tmp_path: Path) -> None:
     path, document = _review_manifest(tmp_path, include_seed=True)
@@ -543,7 +565,7 @@ def test_plan_compresses_repeated_inputs_and_issues_without_changing_the_draft(t
     assert create_session(backend).plan_manifest(path, output_path=tmp_path / "plan.yaml", tui=_FakeTui()) is None
 
     initial = backend.calls[0][0][-1].content
-    payload = YAML(typ="safe", pure=True).load(initial)
+    payload = YAML(typ="safe").load(initial)
     assert payload["manifest"] == document
     assert initial.count(missing) < len(jobs)
     assert payload["issue_count"] == len(payload["issues"]) == len(jobs)
@@ -551,7 +573,7 @@ def test_plan_compresses_repeated_inputs_and_issues_without_changing_the_draft(t
     assert payload["issues"][0]["path"] != payload["issues"][1]["path"]
 
     observations = {
-        message.tool_call_id: YAML(typ="safe", pure=True).load(json.loads(message.content)["data_yaml"])
+        message.tool_call_id: YAML(typ="safe").load(json.loads(message.content)["data_yaml"])
         for message in backend.calls[-1][0] if message.role == "tool"
     }
     assert len(observations["edit"]["issues"]) == len(jobs) - 1

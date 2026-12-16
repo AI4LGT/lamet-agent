@@ -262,7 +262,7 @@ print(array.attrs)
 
 ## Manifest 示例
 
-Manifest、分析配方、关联函数 descriptor 和文献目录都优先按 YAML 读取，解析失败时回退到 JSON5，读取格式与文件后缀无关。JSON5 支持 `//` 行注释、`/* … */` 块注释和尾逗号。
+Manifest、分析配方、关联函数 descriptor 和自定义文献目录都优先按 YAML 读取，解析失败时回退到 JSON5，读取格式与文件后缀无关。JSON5 支持 `//` 行注释、`/* … */` 块注释和尾逗号。内置文献库及其维护脚本使用标准 JSON。
 
 Plan 向模型发送完整的紧凑 YAML manifest，自动用锚点和别名压缩重复的配置和校验规则。
 

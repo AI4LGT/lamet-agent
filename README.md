@@ -365,9 +365,10 @@ physical layout documented by the corresponding stage report.
 
 ## Manifest Example
 
-Manifests, analysis recipes, correlator descriptors and literature catalogs
+Manifests, analysis recipes, correlator descriptors and custom literature catalogs
 are read as YAML first, with JSON5 as a fallback regardless of filename.
 JSON5 supports `//` and `/* … */` comments and trailing commas.
+The built-in literature catalog and its maintenance scripts use standard JSON.
 Plan sends the complete manifest to the model as compact YAML, using anchors
 and aliases for repeated settings and validation rules.
 

@@ -12,10 +12,13 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Literal, Mapping, Sequence
 
-import json5
-from ruamel.yaml import YAML, YAMLError
+import pyjson5
+from ruamel.yaml import YAML, YAMLError, __with_libyaml__
+from ruamel.yaml.composer import ComposerError
 from ruamel.yaml.constructor import SafeConstructor
 from ruamel.yaml.nodes import ScalarNode
+from ruamel.yaml.parser import Parser
+from ruamel.yaml.scanner import ScannerError
 
 from .contract import (
     CheckContext,
@@ -324,33 +327,62 @@ class _ConfigConstructor(SafeConstructor):
     def construct_scalar(self, node: ScalarNode) -> str:
         value = super().construct_scalar(node)
         # For example, YAML reads {workers:12} as a null-valued key named "workers:12".
-        if node.style is None and (
+        if not node.style and (
             ":" in value or "//" in value or "/*" in value or value.lstrip("+-") in {"NaN", "Infinity"}
         ):
             self.ambiguous = True
         return value
 
 
+if __with_libyaml__:
+    from ruamel.yaml import CSafeLoader
+
+    # ruamel.yaml 0.19.1 exposes clibz via CSafeLoader but not YAML(typ="safe").
+    class _ConfigLoader(_ConfigConstructor, CSafeLoader):
+        processing_version = (1, 2)
+
+
+def _load_yaml(text: str) -> tuple[Any, bool]:
+    # Directives can follow comments and require the version-aware Python parser.
+    if __with_libyaml__ and not re.search(r"^%", text, re.MULTILINE):
+        loader = _ConfigLoader(text)
+        try:
+            return loader.get_single_data(), loader.ambiguous
+        except (ScannerError, ComposerError):
+            # libyaml rejects some unquoted URLs in flow mappings and reused anchors.
+            pass
+        finally:
+            loader.dispose()
+
+    yaml = YAML(typ="safe")
+    yaml.Parser = Parser
+    yaml.Constructor = _ConfigConstructor
+    return yaml.load(text), yaml.constructor.ambiguous
+
+
 def _read_config(path: Path) -> Any:
     """Read YAML first, including in existing JSON-named resource files."""
     text = path.read_text(encoding="utf-8-sig")
-    yaml = YAML(typ="safe", pure=True)
-    yaml.Constructor = _ConfigConstructor
     try:
-        document = yaml.load(text)
+        document, ambiguous = _load_yaml(text)
         _check_yaml_value(document)
     except (YAMLError, ValueError, RecursionError) as yaml_error:
         try:
-            return json5.loads(text)
-        except ValueError as json_error:
-            raise ValueError(
-                f"Invalid configuration in {path}. YAML: {yaml_error}\nJSON5: {json_error}"
-            ) from json_error
+            return pyjson5.decode(text)
+        except pyjson5.Json5DecoderException as json_error:
+            # pyjson5 reports an approximate character offset and includes partial data in str(error).
+            message = json_error.message
+            if match := re.search(r"\bnear (\d+)\b", message):
+                offset = max(0, int(match[1]) - 1)
+                line = text.count("\n", 0, offset) + 1
+                column = offset - text.rfind("\n", 0, offset)
+                message = f"{path}:{line} column {column}: {message}"
+            raise ValueError(f"Invalid configuration in {path}. YAML: {yaml_error}\nJSON5: {message}") from None
 
-    if yaml.constructor.ambiguous and text.lstrip().startswith(("{", "[", "/")):
+    if ambiguous and text.lstrip().startswith(("{", "[", "/")):
         try:
-            return json5.loads(text)
-        except ValueError:
+            return pyjson5.decode(text)
+        except pyjson5.Json5DecoderException:
             pass
     return document
 
@@ -364,7 +396,7 @@ def _dump_manifest(document: dict[str, Any], path: Path) -> str:
 
 def _dump_yaml(document: Any, *, compact: bool = False) -> str:
     # The round-trip emitter supports explicit anchors on repeated string values.
-    yaml = YAML(typ="rt" if compact else "safe", pure=True)
+    yaml = YAML(typ="rt" if compact else "safe")
     yaml.default_flow_style = compact
     yaml.sort_base_mapping_type_on_output = False
     yaml.allow_unicode = True
