@@ -157,7 +157,8 @@ def run(context: ToolContext) -> dict[str, object]:
     provenance_summaries = {}
     runtime_records = context.runtime_records
 
-    for stage_index, (stage_id, block) in enumerate(stages.items(), start=1):
+    first = context.manifest["metadata"].get("first_stage_index", 1)
+    for stage_index, (stage_id, block) in enumerate(stages.items(), start=first):
         if stage_id == context.stage_id:
             break
         stage_directory = artifact_base / f"{stage_index:02d}_{stage_id}"

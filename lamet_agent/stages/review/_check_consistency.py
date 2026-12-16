@@ -163,6 +163,11 @@ def run(context: ToolContext) -> dict[str, object]:
                 left["n_sample"] = source["n_sample"]
             if consumer.get("n_sample") is not None:
                 right["n_sample"] = consumer["n_sample"]
+            if source_role == "hermitian_partner" and consumer_stage == "fourier_transform":
+                reverse = {"initial_momentum_gev": "final_momentum_gev", "final_momentum_gev": "initial_momentum_gev"}
+                left = {reverse.get(key, key): value for key, value in left.items()}
+                if isinstance(left.get("xi"), (int, float)):
+                    left["xi"] = -left["xi"]
             groups = {
                 "identity": ("hadron", "kernel_operator", "parton", "target_observable", "polarization", "gfix"),
                 "units": ("coord_unit",),
