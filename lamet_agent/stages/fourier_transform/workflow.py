@@ -13,16 +13,14 @@ from lamet_agent.agent import LlmSession, ToolContext
 from lamet_agent.data import EnsembleData
 from lamet_agent.parallel import FitNumericalError
 from lamet_agent.ui import warning
-from lamet_agent.stages._kinematics import _longitudinal_skewness
 from lamet_agent.stages._reporting import kinematic_series_label
 from lamet_agent.stages.fourier_transform._inspection import (
-    _momentum_vector,
-    _rephase_measured_gpd,
+    prepare,
     run as inspect,
 )
 from lamet_agent.stages.fourier_transform._scan import attempt, publish
 from lamet_agent.stages.fourier_transform.ask import revise
-from lamet_agent.stages.fourier_transform.physics import backus_gilbert_transform, bind_sample_error_mode, load_data
+from lamet_agent.stages.fourier_transform.physics import backus_gilbert_transform
 
 
 def _attempts(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -133,6 +131,7 @@ def _run_gpd_tail_channels(context: ToolContext, source: EnsembleData) -> None:
         "decisions": {"method": "asymptotic_analysis", "momentum_gev": output.attrs["momentum_gev"]},
         "diagnostics": {
             "channel_count": len(outputs), "x_count": len(x), "sample_count": output.n_sample,
+            "fallback_no_q_passing": any(item["diagnostics"]["fallback_no_q_passing"] for item in summaries),
             "selected_Q": min(item["diagnostics"]["selected_Q"] for item in summaries),
             "selected_fit_model_labels": [row["label"] for row in selected],
             "range_candidate_count": len(range_rows), "model_candidate_count": len(candidate_rows),
@@ -144,42 +143,7 @@ def _run_gpd_tail_channels(context: ToolContext, source: EnsembleData) -> None:
 def run(context: ToolContext, session: LlmSession) -> None:
     """Try the authored ranges, then at most the configured number of revisions."""
     if context.params.get("method", "asymptotic_analysis") == "backus_gilbert":
-        data = bind_sample_error_mode(load_data(context.inputs["input"]), context.manifest["metadata"])
-        if str(context.manifest["metadata"]["target_observable"]).lower() == "gpd":
-            source_momentum = _momentum_vector(data, "source_momentum")
-            sink_momentum = _momentum_vector(data, "sink_momentum")
-            initial_pz = float(source_momentum[2] * data.ensemble.k_s)
-            final_pz = float(sink_momentum[2] * data.ensemble.k_s)
-            if initial_pz == final_pz:
-                # Q200 records the longitudinal boost using the original analysis units.
-                initial_pz = final_pz = float(data.attrs.get("Pz_gev", initial_pz))
-            average_pz = 0.5 * (initial_pz + final_pz)
-            data.array.attrs.update(
-                {
-                    "momentum_gev": average_pz,
-                    "Pz_gev": average_pz,
-                    "initial_momentum_gev": initial_pz,
-                    "final_momentum_gev": final_pz,
-                    "delta_momentum_gev": final_pz - initial_pz,
-                    "xi": _longitudinal_skewness(initial_pz, final_pz),
-                }
-            )
-            source_phase = str(data.attrs.get("phase_transfer_gpd", "barpsi_at_0"))
-            target_phase = str(context.params.get("phase_transfer_gpd", source_phase))
-            if target_phase != source_phase:
-                data = _rephase_measured_gpd(
-                    data,
-                    target_phase=target_phase,
-                    delta_momentum_gev=final_pz - initial_pz,
-                )
-            if "gpd" in data.dims and context.params["gpd_component"] != "all":
-                data = data.at("gpd", context.params["gpd_component"])
-                data.array.attrs["gpd_component"] = context.params["gpd_component"]
-            if "flavor" in data.dims and context.params["gpd_flavor"] != "all":
-                data = data.at("flavor", context.params["gpd_flavor"])
-                data.array.attrs["gpd_flavor"] = context.params["gpd_flavor"]
-            data.array.attrs["gpd_ft_semantics"] = "positive_z_backus_gilbert"
-            data.array.attrs["phase_transfer_gpd"] = target_phase
+        data, _ = prepare(context)
         grid = context.params["quasi_y_ls"]
         x = (
             [float(v) for v in np.linspace(float(grid["start"]), float(grid["stop"]), int(grid["num"]))]

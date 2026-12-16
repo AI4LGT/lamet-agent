@@ -26,16 +26,18 @@ def test_gpd_xi_uses_initial_minus_final_and_rejects_zero_average_momentum():
 
 
 @pytest.mark.parametrize(
-    "components,xi,anchor_matches,expected_error",
+    "components,xi,anchor_matches,selection,expected_error",
     [
-        (["bare_me"], 0.0, True, True),
-        (["H", "E"], 0.1, True, True),
-        (["H", "E"], 0.0, False, True),
-        (["H", "E"], 0.0, True, False),
+        (["bare_me"], 0.0, True, "all", True),
+        (["H", "E"], 0.1, True, "all", True),
+        (["H", "E"], 0.0, False, "all", True),
+        (["H", "E"], 0.0, True, "all", False),
+        (["H", "E"], 0.0, True, "H", False),
+        (["H", "E"], 0.0, True, "E", False),
     ],
 )
 def test_q200_phase_marker_requires_projected_xi_zero_and_paired_cases(
-    components, xi, anchor_matches, expected_error, tmp_path
+    components, xi, anchor_matches, selection, expected_error, tmp_path
 ):
     ensemble = EnsembleInfo("toy", "toy", 0.1, 0.1, 32, 64, 0.2)
     if components == ["bare_me"]:
@@ -57,6 +59,7 @@ def test_q200_phase_marker_requires_projected_xi_zero_and_paired_cases(
         attrs={
             "coord_unit": "fm",
             "momentum_gev": 1.0,
+            "Pz_gev": 100.0,
             "parton": "quark",
             "gfix": "GI",
             "polarization": "unpolarized",
@@ -79,7 +82,7 @@ def test_q200_phase_marker_requires_projected_xi_zero_and_paired_cases(
         "fourier_transform",
         "gpd",
         {
-            "gpd_component": "all", "gpd_flavor": "all", "phase_transfer_gpd": "barpsi_at_0",
+            "gpd_component": selection, "gpd_flavor": "all", "phase_transfer_gpd": "barpsi_at_0",
             "scheme_scan": {"sector": "full"},
         },
         {"input": data},
@@ -93,8 +96,12 @@ def test_q200_phase_marker_requires_projected_xi_zero_and_paired_cases(
         with pytest.raises(ValueError, match="requires hermitian_partner"):
             prepare(context)
     else:
-        prepare(context)
-        assert context.state["fourier_input"].attrs["gpd_completion_mode"] == "q200_xi_zero_h_e"
+        output, _ = prepare(context)
+        assert output.attrs["gpd_completion_mode"] == "q200_xi_zero_h_e"
+        assert output.attrs["momentum_gev"] == output.attrs["Pz_gev"] == 3 * ensemble.k_s
+        if selection != "all":
+            assert output.dims == ["z"]
+            assert output.attrs["gpd_component"] == selection
 
 
 @pytest.mark.parametrize("hadron,has_t", [("pion", True), ("proton", False)])

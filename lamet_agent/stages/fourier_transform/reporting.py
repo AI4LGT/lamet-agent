@@ -53,7 +53,8 @@ The total physical mass gap has default prior 0.5 +/- 0.3 GeV and is strictly
 positive. Its exponential envelope automatically damps long-distance
 oscillation amplitudes; it does not eliminate oscillatory phases or guarantee
 pointwise monotonicity. No monotonic-range or matrix-element positivity filter
-is required. The effective onset is at least 0.5 fm by default; GPD tail fits use the configured `gpd_min_zmin_fm`. Candidate windows require
+is required. The default minimum effective onset is 0.5 fm. GPD tail fits use
+the configured `gpd_min_zmin_fm`. Candidate windows require
 N_observations > N_parameters, followed by the Q/logGBF selection rule.
 
 For the
@@ -220,23 +221,17 @@ def _report_lines(records: tuple[StageReportRecord, ...], artifact_directory: Pa
                 "The output is $q_{BG}(x)=\\frac12\\sum_i[a_i^{\\cos}(|x|)\\,\\mathrm{Re}h(z_i) "
                 "+ s_x s_{\\rm im} a_i^{\\sin}(|x|)\\,\\mathrm{Im}h(z_i)]$, where "
                 "$\\nu_i=P_z z_i/(\\hbar c)$, $s_{\\rm im}$ is `input_imag_sign`, and "
-                "$s_x=+1$ for $x<0$ and $-1$ for $x\\ge0$. The resolution spread is a reconstruction diagnostic, not a "
-                "statistical or physical uncertainty.",
+                "$s_x=+1$ for $x<0$ and $-1$ for $x\\ge0$.",
                 "",
+            ]
+        lines.extend(
+            [
                 "| job | $Q^2$ [GeV$^2$] | $\\xi$ | $a$ [fm] | method | $P_z$ [GeV] | "
                 "$z_{\\max}$ requested / used [$a$] | $x_c$ | $\\rho$ | x points | z points | "
                 "mean resolution spread | max resolution spread |",
                 "|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|",
             ]
-        if ordinary_records:
-            lines.extend(
-                [
-                    "| job | $Q^2$ [GeV$^2$] | $\\xi$ | $a$ [fm] | method | $P_z$ [GeV] | "
-                    "$z_{\\max}$ requested / used [$a$] | $x_c$ | $\\rho$ | x points | z points | "
-                    "mean resolution spread | max resolution spread |",
-                    "|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|",
-                ]
-            )
+        )
         for record in bg_records:
             attrs = output_attrs(record)
             diagnostics = record.summary.get("diagnostics", {})
@@ -263,8 +258,9 @@ def _report_lines(records: tuple[StageReportRecord, ...], artifact_directory: Pa
         lines.extend(
             [
                 "",
-                "Resolution spreads are computed from the unregularized BG penalty moments using the regularized, "
-                "normalized coefficients; they are numerical diagnostics, not a physics uncertainty estimate.",
+                "Interpolation at the support boundary can mix a computed coefficient row with the zero row "
+                "from the Q200 reference and reduce the response. Resolution spreads summarize the sine channel "
+                "at the computed nodes using the unregularized penalty moments and regularized coefficients.",
                 "",
                 "## Artifacts",
                 "",
@@ -421,7 +417,10 @@ def _report_lines(records: tuple[StageReportRecord, ...], artifact_directory: Pa
         fallback_notice = (
             [
                 "",
-                "ATTENTION: no center model passed `q_min` after the allowed recommendation attempts; "
+                "ATTENTION: at least one GPD channel did not reach `q_min` on the authored ranges; "
+                "see diagnostics/channels.json for the selected fit in each channel."
+                if diagnostics.get("channel_count")
+                else "ATTENTION: no center model passed `q_min` after the allowed recommendation attempts; "
                 "the numerically valid maximum-Q result was published anyway.",
             ]
             if diagnostics.get("fallback_no_q_passing")
@@ -473,7 +472,10 @@ def _report_lines(records: tuple[StageReportRecord, ...], artifact_directory: Pa
                     else []
                 ),
                 f"| x grid | {describe_grid(record.output.coords['x'], symbol='x')} |",
-                *([f"| GPD minimum tail onset [fm] | {format_value(params['gpd_min_zmin_fm'])} |"] if "gpd_min_zmin_fm" in params else []),
+                *(
+                    [f"| GPD minimum tail onset [fm] | {format_value(params['gpd_min_zmin_fm'])} |"]
+                    if "gpd_min_zmin_fm" in params else []
+                ),
                 f"| candidate $z_{{\\min}}$ [fm] | {format_value(params['zmin_fm'])} |",
                 f"| candidate $z_{{\\max}}$ [fm] | {format_value(params['zmax_fm'])} |",
                 f"| extension [fm] | {format_value(params['zmax_ext_fm'])} |",

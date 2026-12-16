@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 from scipy.integrate import quad
 
 from lamet_agent.data import EnsembleData, EnsembleInfo
@@ -148,9 +149,9 @@ def test_bg_rejects_fractional_coordinates_before_reconstructing():
         backus_gilbert_transform(bg_data([0, 0.15, 0.25]), [-0.1, 0.1])
 
 
-def test_gpd_bg_plot_uses_shared_kinematic_label(tmp_path, monkeypatch):
+@pytest.mark.parametrize("final_mode, dtype", [(2, float), (3, np.float64), (3, np.float32)])
+def test_gpd_bg_plot_uses_shared_kinematic_label(tmp_path, monkeypatch, final_mode, dtype):
     import json
-    import pytest
 
     from lamet_agent.agent import ToolContext
     from lamet_agent.data import EnsembleData, EnsembleInfo
@@ -159,9 +160,11 @@ def test_gpd_bg_plot_uses_shared_kinematic_label(tmp_path, monkeypatch):
 
     ensemble = EnsembleInfo("toy", "toy", 0.1, 0.1, 32, 64, 0.2)
     z = [0.0, 0.1, 0.2]
+    pz = 0.5 * (2 + final_mode) * ensemble.k_s
+    xi = (2 - final_mode) / (2 + final_mode)
     initial_energy = np.sqrt(ensemble.m_pi**2 + (2 * ensemble.k_s) ** 2)
-    final_energy = np.sqrt(ensemble.m_pi**2 + (3 * ensemble.k_s) ** 2)
-    t_gev2 = (final_energy - initial_energy) ** 2 - ensemble.k_s**2
+    final_energy = np.sqrt(ensemble.m_pi**2 + (final_mode * ensemble.k_s) ** 2)
+    t_gev2 = dtype((final_energy - initial_energy) ** 2 - ((final_mode - 2) * ensemble.k_s) ** 2)
     source = EnsembleData(
         ensemble,
         "bootstrap",
@@ -171,8 +174,9 @@ def test_gpd_bg_plot_uses_shared_kinematic_label(tmp_path, monkeypatch):
         attrs={
             "coord_unit": "fm",
             "source_momentum": json.dumps([0, 0, 2]),
-            "sink_momentum": json.dumps([0, 0, 3]),
-            "momentum_gev": 2.5 * ensemble.k_s,
+            "sink_momentum": json.dumps([0, 0, final_mode]),
+            "momentum_gev": pz,
+            "Pz_gev": 100.0,
             "phase_transfer_gpd": "barpsi_at_0",
             "t_gev2": t_gev2,
             "target_observable": "gpd",
@@ -202,8 +206,6 @@ def test_gpd_bg_plot_uses_shared_kinematic_label(tmp_path, monkeypatch):
         )
         return output, {"resolution_spread_mean": 0.1}
 
-    monkeypatch.setattr(workflow, "load_data", lambda _input: source)
-    monkeypatch.setattr(workflow, "bind_sample_error_mode", lambda data, _metadata: data)
     monkeypatch.setattr(workflow, "backus_gilbert_transform", transform)
     curves = []
     layouts = []
@@ -237,9 +239,11 @@ def test_gpd_bg_plot_uses_shared_kinematic_label(tmp_path, monkeypatch):
 
     workflow.run(context, None)
 
+    assert source.attrs["Pz_gev"] == 100.0
     assert captured["data"].coords["z"] == z
-    assert captured["data"].attrs["momentum_gev"] == 2.5 * ensemble.k_s
-    assert captured["data"].attrs["xi"] == pytest.approx(-0.2)
+    assert captured["data"].attrs["momentum_gev"] == pytest.approx(pz)
+    assert captured["data"].attrs["Pz_gev"] == pytest.approx(pz)
+    assert captured["data"].attrs["xi"] == pytest.approx(xi)
     assert captured["data"].attrs["t_gev2"] == t_gev2
     assert len(curves) == 1 and "BG" in curves[0][1] and "Re" in curves[0][1] and "Im" in curves[0][1]
     assert layouts == [{
@@ -247,5 +251,5 @@ def test_gpd_bg_plot_uses_shared_kinematic_label(tmp_path, monkeypatch):
         "ylabel": "quasi-GPD",
         "legend": True,
         "legend_below": True,
-        "title": rf"$Q^2={-t_gev2:.2f}\,\mathrm{{GeV}}^2$, $\xi=-0.20$, $a=0.10\,\mathrm{{fm}}$",
+        "title": rf"$Q^2={(-t_gev2 or 0.0):.2f}\,\mathrm{{GeV}}^2$, $\xi={xi:.2f}$, $a=0.10\,\mathrm{{fm}}$",
     }]

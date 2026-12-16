@@ -724,6 +724,11 @@ def fit_tail_parameters(
         )
         covariance = np.diag(fit_error**2)
     bounds = _tail_bounds(names, lambda0_gev)
+    for index, name in enumerate(names):
+        if name != "Lambda" and name in (priors or {}) and not bounds[0][index] < initial[index] < bounds[1][index]:
+            raise ValueError(
+                f"prior {name!r} mean must lie strictly inside ({bounds[0][index]}, {bounds[1][index]})"
+            )
     internal_start = _internal_start(initial, bounds, names, lambda0_gev)
     prior = gv.BufferDict()
     for index, width in enumerate(widths):

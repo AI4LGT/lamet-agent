@@ -20,6 +20,7 @@ from lamet_agent.contract import (
     Value,
     stage_job_rules,
 )
+from lamet_agent.stages._priors import valid_prior_overrides
 from lamet_agent.stages.fourier_transform.ask import bg_zmax as recommend_bg_zmax
 from lamet_agent.stages.fourier_transform.ask import zmax_fm as recommend_zmax_fm
 from lamet_agent.stages.fourier_transform.ask import zmin_fm as recommend_zmin_fm
@@ -117,7 +118,7 @@ PARAM_RULES = (
     Recommends("gpd", "gpd_min_zmin_fm", physics="Minimum effective onset of a GPD tail fit in fm, including systematic offsets; the default retains the shared 0.5 fm Fourier minimum.", default=0.5),
     Value("gpd.gpd_min_zmin_fm", (int, float), physics="Finite nonnegative lower bound in fm on the measured grid after a tail-window offset.", validator=lambda value: math.isfinite(value) and value >= 0),
     Recommends("asymptotic_analysis", "priors", physics="Optional named Gaussian overrides for the selected Fourier tail model.", default={}),
-    Value("asymptotic_analysis.priors", dict, physics="Partial tail-parameter overrides using gvar strings; means use each physical parameter and widths use its existing bounded internal coordinate."),
+    Value("asymptotic_analysis.priors", dict, physics="Partial tail-parameter overrides using gvar strings; means use each physical parameter and widths use its existing bounded internal coordinate.", validator=valid_prior_overrides),
     Recommends("gpd", "phase_transfer_gpd", physics="Selects the endpoint convention used before Hermitian pairing of exchanged positive-z flows: mid_at_0 applies opposite half-transfer phases, barpsi_at_0 applies no phase transfer, and psi_at_0 conjugates the exchanged ordering; all produce one explicit signed-z input for the Fourier kernel.", default="mid_at_0"),
     Depends("asymptotic_analysis.da", "phase_transfer_da", physics="For a meson DA, optionally rotates h(z) by exp(+i P_z z/(2 hbar c)), projects onto the real midpoint-symmetric channel, and rotates back before tail fitting and Fourier transformation; false retains the input complex samples."),
     Depends("asymptotic_analysis.da", "psi1_flavor_class", physics="Light/heavy class of the first ordered meson endpoint psi1; together with psi2 it selects charge-conjugation relations for light-light tails or the amplitude removed by a light-heavy ordering."),
