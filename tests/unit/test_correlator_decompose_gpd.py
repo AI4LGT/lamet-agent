@@ -99,13 +99,15 @@ def test_gpd_input_preserves_multiple_source_sink_separations():
     )
 
 
-def test_gpd_publish_decomposes_amplitudes_and_averages_signed_directions(monkeypatch) -> None:
+@pytest.mark.parametrize("pz", [3, -3])
+@pytest.mark.parametrize("amplitude_phase", [False, True])
+def test_gpd_publish_decomposes_amplitudes_and_averages_signed_directions(monkeypatch, pz, amplitude_phase) -> None:
     from lamet_agent.stages.correlator_analysis import _publish
 
     ensemble = EnsembleInfo("ETMC", "Q200", 0.093, 0.093, 32, 64, 0.26)
     z = np.asarray([0.0, 1.0, 2.0])
     n_sample, n_flavor = 3, 1
-    source, sink = (2, 0, 3), (0, 0, 3)
+    source, sink = (2, 0, pz), (0, 0, pz)
     attrs = {
         "correlator_type": "three_point",
         "gpd_case": 1,
@@ -160,7 +162,7 @@ def test_gpd_publish_decomposes_amplitudes_and_averages_signed_directions(monkey
     settings = {
         "decompose_gpd": {
             "nucleon_mass_lattice": 0.5461241982, "flavors": ["u-d"],
-            "i_phase_correction": False, "amplitude_phase": True,
+            "i_phase_correction": False, "amplitude_phase": amplitude_phase,
         },
         "fitting_form": "NonBreit", "svdcut": 1e-8, "posterior_prior_error_scale": 3.0,
     }
@@ -168,13 +170,16 @@ def test_gpd_publish_decomposes_amplitudes_and_averages_signed_directions(monkey
         context, candidate, settings=settings, correlators={"three": template},
     )
 
-    direction_average = 0.5 * (np.conj(truth[:, 0, 0]) + truth[:, 0, 1])
-    weights = np.stack(physics.he_coefficients(
-        source, sink[2], z_lattice=0.0, spatial_extent=ensemble.L_s,
-        nucleon_mass_lattice=0.5461241982,
-    ))
-    expected = np.stack([direction_average[:, 0] @ weights[0], direction_average[:, 0] @ weights[1]], axis=1)
-    np.testing.assert_allclose(output.values[:, :, flavor, 0], expected, rtol=1e-12, atol=1e-12)
+    # Project at signed z before averaging: the A6 term vanishes at z=0.
+    amplitudes = truth[:, 0].conj() if amplitude_phase else truth[:, 0]
+    h = amplitudes[..., 0]
+    signed_z = np.stack([z, -z])
+    e = -h + 2 * amplitudes[..., 4] + 2 * signed_z * (2 * np.pi * pz / ensemble.L_s) * amplitudes[..., 5]
+    he = np.stack([h, e], axis=2)
+    expected = 0.5 * (he[:, 0] + he[:, 1].conj())
+    if pz < 0:
+        expected = expected.conj()
+    np.testing.assert_allclose(output.values[:, :, flavor], expected, rtol=1e-12, atol=1e-12)
 
 
 def test_q200_identifiability_and_singular_constant_diagnostic():

@@ -13,9 +13,9 @@ from lamet_agent.agent import LlmSession, ToolContext
 from lamet_agent.data import EnsembleData
 from lamet_agent.parallel import FitNumericalError
 from lamet_agent.ui import warning
+from lamet_agent.stages._kinematics import _longitudinal_skewness
 from lamet_agent.stages._reporting import kinematic_series_label
 from lamet_agent.stages.fourier_transform._inspection import (
-    _derive_xi,
     _momentum_vector,
     _rephase_measured_gpd,
     run as inspect,
@@ -161,7 +161,7 @@ def run(context: ToolContext, session: LlmSession) -> None:
                     "initial_momentum_gev": initial_pz,
                     "final_momentum_gev": final_pz,
                     "delta_momentum_gev": final_pz - initial_pz,
-                    "xi": _derive_xi(final_pz, initial_pz),
+                    "xi": _longitudinal_skewness(initial_pz, final_pz),
                 }
             )
             source_phase = str(data.attrs.get("phase_transfer_gpd", "barpsi_at_0"))

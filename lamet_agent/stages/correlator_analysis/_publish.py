@@ -10,6 +10,7 @@ from lamet_agent.data import EnsembleData, sample_sdev
 from lamet_agent.kernels.implementation import HBAR_C_GEV_FM
 from lamet_agent.parallel import FitNumericalError
 from lamet_agent.plotting import configure_plot, errorline, save_figure, start_plot
+from lamet_agent.stages._kinematics import _longitudinal_skewness
 from lamet_agent.stages._reporting import kinematic_series_label
 from lamet_agent.ui import log
 from lamet_agent.stages.correlator_analysis._diagnostics import write_fit_artifacts
@@ -26,18 +27,6 @@ from lamet_agent.stages.correlator_analysis._selection import (
 )
 from lamet_agent.stages.correlator_analysis._gpd_input import gpd_three_points, gpd_two_points
 from lamet_agent.stages.correlator_analysis import physics
-
-
-def _longitudinal_skewness(initial_pz: float, final_pz: float, *, required: bool) -> float | None:
-    denominator = float(final_pz) + float(initial_pz)
-    if denominator == 0.0:
-        if required:
-            raise ValueError("GPD skewness xi is undefined when final_pz + initial_pz is zero")
-        return None
-    xi = (float(initial_pz) - float(final_pz)) / denominator
-    if not np.isfinite(xi):
-        raise ValueError("longitudinal skewness xi must be finite")
-    return xi
 
 
 def _json_ready(value: object) -> object:
@@ -141,8 +130,8 @@ def _apply_ordinary_candidate(
             )) or not np.array_equal(record.array.coords["resample"], resample_template.array.coords["resample"])):
                 raise ValueError("GPD cases must share one configuration and resampling identity")
         source_momenta, sink_momenta, kinematics, he_by_case = {}, {}, {}, {}
-        fitted_amplitudes_by_case = {}
-        unphased_case_values, coefficients_by_case = {}, {}
+        apply_i_phase = bool(gpd_settings.get("i_phase_correction", False))
+        local_by_phase = {False: [], True: []}
         preflight_fits, application_fits, sample_failures = [], [], []
         reference_t, reference_xi = None, None
         for case in cases:
@@ -186,9 +175,11 @@ def _apply_ordinary_candidate(
                                         "gpd_flavor": physics.FLAVORS[flavor],
                                         "gpd_direction": physics.DIRECTIONS[direction]}
                                        for failure in application_fit["sample_failures"])
-            unphased_case_values[case] = case_values.copy()
-            if bool(gpd_settings.get("i_phase_correction", False)):
+            local = case_values[..., z0_index, :]
+            if apply_i_phase:
                 case_values = physics.apply_i_phase(case_values, channel_axis=-1)
+            else:
+                local = physics.apply_i_phase(local, channel_axis=-1)
             lattice_spacing_fm = float(template.ensemble.a_s)
             kin = physics.kinematics_gev(
                 source, sink[2], lattice_spacing_fm=lattice_spacing_fm,
@@ -197,20 +188,21 @@ def _apply_ordinary_candidate(
             )
             kinematics[case] = kin
             case_t = (kin["Ef"] - kin["Ei"]) ** 2 - sum(kin[key] ** 2 for key in ("Qx", "Qy", "Qz"))
-            case_xi = physics.skewness(source, sink[2])
+            case_xi = _longitudinal_skewness(source[2], sink[2])
+            kin.update(Q2_gev2=-case_t, xi=case_xi)
             if case == cases[0]:
                 reference_t, reference_xi = case_t, case_xi
             elif not np.isclose(case_t, reference_t, rtol=1e-10, atol=1e-12) or not np.isclose(
                 case_xi, reference_xi, rtol=0.0, atol=1e-12
             ):
                 raise ValueError(f"case {case} has Q^2 or xi inconsistent with reference case {cases[0]}")
-            coefficients_by_case[case], weights_by_z = [], []
+            coefficients_by_z, weights_by_z = [], []
             for z_index, z_value in enumerate(z_lattice):
                 coefficients = np.stack([
                     physics.coefficient_matrix(kin, direction_sign * float(z_value))
                     for direction_sign in (1.0, -1.0)
                 ])
-                coefficients_by_case[case].append(coefficients)
+                coefficients_by_z.append(coefficients)
                 h_coeff, e_coeff = physics.he_coefficients(
                     source, sink[2], z_lattice=float(z_value),
                     spatial_extent=int(template.ensemble.L_s),
@@ -219,7 +211,7 @@ def _apply_ordinary_candidate(
                 )
                 weights = np.stack([h_coeff, e_coeff])
                 if sink[2] < 0:
-                    weights *= np.where(np.arange(8) % 2 == 0, 1.0, -1.0)
+                    weights *= physics.PT_SIGNS
                 for direction, direction_coefficients in enumerate(coefficients):
                     identifiable, rank = physics.identifiable_combinations(direction_coefficients, weights)
                     if not identifiable.all():
@@ -234,13 +226,15 @@ def _apply_ordinary_candidate(
                 np.stack([
                     physics.decompose(
                         case_values[:, :, direction, z_index, :],
-                        coefficients_by_case[case][z_index][direction],
+                        coefficients_by_z[z_index][direction],
                     )
                     for direction in range(len(physics.DIRECTIONS))
                 ], axis=2)
                 for z_index in range(len(z_lattice))
             ], axis=-2)
-            fitted_amplitudes_by_case[case] = amplitudes
+            # Only z=0 enters the alternate-phase diagnostic; both directions share C(0).
+            local_by_phase[apply_i_phase].append(amplitudes[..., z0_index, :].copy())
+            local_by_phase[not apply_i_phase].append(physics.decompose(local, coefficients_by_z[z0_index][0]))
             if bool(gpd_settings.get("amplitude_phase", True)):
                 amplitudes = physics.reference_amplitude_phase(
                     amplitudes,
@@ -255,31 +249,11 @@ def _apply_ordinary_candidate(
                 for z_index in range(len(z_lattice))
             ], axis=-1)
         phase_diagnostics = {}
-        for apply_i_phase in (False, True):
-            phase_amplitudes = []
-            for case in cases:
-                if apply_i_phase == bool(gpd_settings.get("i_phase_correction", False)):
-                    phase_amplitudes.append(fitted_amplitudes_by_case[case])
-                else:
-                    projected = unphased_case_values[case]
-                    if apply_i_phase:
-                        projected = physics.apply_i_phase(projected, channel_axis=-1)
-                    phase_amplitudes.append(np.stack([
-                        np.stack([
-                            physics.decompose(
-                                projected[:, :, direction, z_index, :],
-                                coefficients_by_case[case][z_index][direction],
-                            )
-                            for direction in range(len(physics.DIRECTIONS))
-                        ], axis=2)
-                        for z_index in range(len(z_lattice))
-                    ], axis=-2))
-            local = np.stack(phase_amplitudes, axis=1)[:, :, :, :, z0_index, :][
-                ..., list(physics.H_E_AMPLITUDES)
-            ]
+        for with_phase, phase_amplitudes in local_by_phase.items():
+            local = np.stack(phase_amplitudes, axis=1)[..., list(physics.H_E_AMPLITUDES)]
             sigma = sample_sdev(local.imag, str(context.manifest["metadata"]["resample_mode"]))
             pull = np.abs(local.imag.mean(axis=0)) / np.where(sigma > 0, sigma, np.inf)
-            phase_diagnostics["with_i_phase" if apply_i_phase else "without_i_phase"] = {
+            phase_diagnostics["with_i_phase" if with_phase else "without_i_phase"] = {
                 "fraction_amplitude_imag_above_3_sigma": float(np.mean(pull > 3.0)),
             }
         case_values_by_kinematic = np.stack([he_by_case[case] for case in cases], axis=1)
@@ -345,7 +319,7 @@ def _apply_ordinary_candidate(
             ),
             "he_definition": str(gpd_settings.get("he_definition", "lorentz_invariant")),
             "nucleon_mass_lattice": float(gpd_settings["nucleon_mass_lattice"]),
-            "i_phase_correction": int(bool(gpd_settings.get("i_phase_correction", False))),
+            "i_phase_correction": int(apply_i_phase),
             "amplitude_phase": int(bool(gpd_settings.get("amplitude_phase", True))),
             "method": "lsqfit",
             "fitting_form": str(settings["fitting_form"]),
@@ -370,10 +344,9 @@ def _apply_ordinary_candidate(
                 str(case): {
                     "source_momentum": source_momenta[case],
                     "sink_momentum": sink_momenta[case],
-                    "Q2_gev2": float(-((kinematics[case]["Ef"] - kinematics[case]["Ei"]) ** 2
-                                      - sum(kinematics[case][key] ** 2 for key in ("Qx", "Qy", "Qz")))),
+                    "Q2_gev2": float(kinematics[case]["Q2_gev2"]),
                     "transfer_momentum_gev": [float(kinematics[case][key]) for key in ("Qx", "Qy", "Qz")],
-                    "xi": float(physics.skewness(source_momenta[case], sink_momenta[case][2])),
+                    "xi": float(kinematics[case]["xi"]),
                 }
                 for case in cases
             },
@@ -591,7 +564,7 @@ def run(context: ToolContext, *, candidate_id: str) -> dict[str, object]:
     data.array.attrs["fitting_form"] = fitting_form
     data.array.attrs["fitting_component"] = str(context.params["component"])
     has_nonforward_kinematics = target_observable == "gpd" or fitting_form.lower() == "nonbreit"
-    if has_nonforward_kinematics:
+    if has_nonforward_kinematics and settings.get("decompose_gpd") is None:
         source_momentum = np.asarray(json.loads(data.attrs["source_momentum"]), dtype=float)
         sink_momentum = np.asarray(json.loads(data.attrs["sink_momentum"]), dtype=float)
         initial_pz = float(source_momentum[2] * data.ensemble.k_s)
@@ -604,30 +577,29 @@ def run(context: ToolContext, *, candidate_id: str) -> dict[str, object]:
         )
         if xi is not None:
             data.array.attrs["xi"] = xi
-        if settings.get("decompose_gpd") is None:
-            fits = selected.get("application_fit", {}).get("fits", [])
-            energy_fits = [fit for fit in fits if fit.get("E0_i") is not None and fit.get("E0_f") is not None]
-            source = settings.get("t_energy_source", "fit")
-            if source == "pion_dispersion":
-                if str(data.attrs.get("hadron", "")).lower() != "pion":
-                    raise ValueError("pion_dispersion requires a pion matrix element")
-                mpi, ks = float(data.ensemble.m_pi), float(data.ensemble.k_s)
-                initial_energy = np.sqrt(mpi**2 + (ks * np.linalg.norm(source_momentum))**2)
-                final_energy = np.sqrt(mpi**2 + (ks * np.linalg.norm(sink_momentum))**2)
-            elif energy_fits:
-                reference = min(energy_fits, key=lambda fit: (abs(float(fit["z"])), float(fit["z"])))
-                energy_scale = HBAR_C_GEV_FM / float(data.ensemble.a_t)
-                initial_energy = float(reference["E0_i"]) * energy_scale
-                final_energy = float(reference["E0_f"]) * energy_scale
-            if source == "pion_dispersion" or energy_fits:
-                delta = sink_momentum - source_momentum
-                delta_spatial_sq = float(data.ensemble.k_s)**2 * np.dot(delta, delta)
-                data.array.attrs["t_energy_source"] = source
-                data.array.attrs["initial_energy_gev"] = initial_energy
-                data.array.attrs["final_energy_gev"] = final_energy
-                data.array.attrs["t_gev2"] = (final_energy - initial_energy)**2 - delta_spatial_sq
-            elif np.array_equal(source_momentum, sink_momentum):
-                data.array.attrs["t_gev2"] = 0.0
+        fits = selected.get("application_fit", {}).get("fits", [])
+        energy_fits = [fit for fit in fits if fit.get("E0_i") is not None and fit.get("E0_f") is not None]
+        source = settings.get("t_energy_source", "fit")
+        if source == "pion_dispersion":
+            if str(data.attrs.get("hadron", "")).lower() != "pion":
+                raise ValueError("pion_dispersion requires a pion matrix element")
+            mpi, ks = float(data.ensemble.m_pi), float(data.ensemble.k_s)
+            initial_energy = np.sqrt(mpi**2 + (ks * np.linalg.norm(source_momentum))**2)
+            final_energy = np.sqrt(mpi**2 + (ks * np.linalg.norm(sink_momentum))**2)
+        elif energy_fits:
+            reference = min(energy_fits, key=lambda fit: (abs(float(fit["z"])), float(fit["z"])))
+            energy_scale = HBAR_C_GEV_FM / float(data.ensemble.a_t)
+            initial_energy = float(reference["E0_i"]) * energy_scale
+            final_energy = float(reference["E0_f"]) * energy_scale
+        if source == "pion_dispersion" or energy_fits:
+            delta = sink_momentum - source_momentum
+            delta_spatial_sq = float(data.ensemble.k_s)**2 * np.dot(delta, delta)
+            data.array.attrs["t_energy_source"] = source
+            data.array.attrs["initial_energy_gev"] = initial_energy
+            data.array.attrs["final_energy_gev"] = final_energy
+            data.array.attrs["t_gev2"] = (final_energy - initial_energy)**2 - delta_spatial_sq
+        elif np.array_equal(source_momentum, sink_momentum):
+            data.array.attrs["t_gev2"] = 0.0
     kinematic_label = kinematic_series_label(
         data.attrs,
         spacing_fm=getattr(data.ensemble, "a_s", None),

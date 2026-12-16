@@ -84,7 +84,7 @@ The selected time window is applied to every production sample.
 
 
 _GPD_PROJECTION_METHOD = r"""
-The nucleon GPD path uses the shared joint NonBreit least-squares fit for the
+The nucleon GPD path uses the shared NonBreit least-squares fit for the
 two-point correlators and projected three-point ratios. For each replica,
 case, flavor, direction and z, the fitted projected matrix elements satisfy
 $\Pi_\alpha(z)=\sum_k C_{\alpha k}(P_i,P_f,m_N,z)A_k(z)$; explicit powers
@@ -95,8 +95,13 @@ are formed only when they lie in the identifiable row space of the projected
 coefficient matrix. The operator phase is applied before this
 decomposition. The $z+$ lane uses $+z/a$ in the channel coefficients and the
 $z-$ lane uses $-z/a$; after any configured amplitude phase, the $z-$ amplitude
-is mapped to the $z+$ convention with the PT signs
-$(+,-,+,-,+,-,+,-)$ from Appendix B, Eq. (B22), before direction averaging.
+is mapped to the $z+$ convention using Eq. (B22) of arXiv:2209.05373:
+$$\bar A_k(z)=\tfrac12[A_k(+z)+s_k A_k(-z)^*],\qquad
+s=(+,-,+,-,+,-,+,-).$$
+In particular the $A_6$ term enters as a difference because its coefficient
+is odd in $z$. This is equivalent to projecting H and E at each signed
+separation before conjugate averaging. Negative boosts are mapped to the
+positive-boost convention with the same PT signs on amplitudes and weights.
 The descriptor's `plus` and `minus` labels are interpreted as signed spatial
 Wilson-line displacements; the packed source file records these lane labels but
 does not record whether the producer applied a prior sign, phase, or conjugation
@@ -1059,6 +1064,9 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
                 for z_value, fit in tuning.items():
                     if not isinstance(fit, dict):
                         continue
+                    if params.get("decompose_gpd") and fit:
+                        lane, fit = min(fit.items(), key=lambda item: item[1]["Q"])
+                        z_value = f"{z_value} (lowest Q: `{lane}`)"
                     candidate_method = _method_name(
                         candidate.get("method"),
                         candidate.get("fit_scope", _candidate_scope(None, record)),

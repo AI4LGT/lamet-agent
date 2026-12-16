@@ -11,6 +11,7 @@ import numpy as np
 
 from lamet_agent.data import EnsembleData
 from lamet_agent.parallel import FitNumericalError, nonlinear_fit
+from lamet_agent.stages._kinematics import _longitudinal_skewness
 from lamet_agent.stages._priors import prior_diagnostics, validate_prior_overrides
 from lamet_agent.parallel._pool import _ParallelPool
 from lamet_agent.ui import track
@@ -1801,6 +1802,8 @@ GAMMAS: tuple[str, ...] = ("g0", "g1", "g2", "g3")
 CHANNELS: tuple[tuple[int, str], ...] = tuple((proj, gamma) for proj in PROJECTORS for gamma in GAMMAS)
 FLAVORS: tuple[str, ...] = ("u-d", "u+d")
 DIRECTIONS: tuple[str, ...] = ("z+", "z-")
+# PT parity of A1..A8 under reversal of z.P (arXiv:2209.05373, Eq. B22).
+PT_SIGNS = np.array([1, -1, 1, -1, 1, -1, 1, -1])
 # Amplitudes with a nonzero H or E coefficient in HE.py ``standard`` (A1, A3, A4, A5, A6, A8).
 H_E_AMPLITUDES: tuple[int, ...] = (0, 2, 3, 4, 5, 7)
 
@@ -1820,7 +1823,7 @@ ResampleMode = Literal["bootstrap", "jackknife"]
 
 
 # ----------------------------------------------------------------------------
-# Three-point data, ratio and plateau
+# Projected three-point data
 # ----------------------------------------------------------------------------
 def flavor_combinations(raw: np.ndarray) -> np.ndarray:
     """Convert raw ``(..., tau, z, 8)`` columns to complex ``(..., flavor, direction, tau, z)``.
@@ -2056,10 +2059,9 @@ def to_reference_convention(amplitudes: np.ndarray, sink_pz: int) -> np.ndarray:
     """Average the two z directions in the positive-sink-momentum convention."""
     plus = np.take(amplitudes, DIRECTIONS.index("z+"), axis=-3)
     minus = np.take(amplitudes, DIRECTIONS.index("z-"), axis=-3)
-    combined = 0.5 * (plus + np.conj(minus))
+    combined = 0.5 * (plus + PT_SIGNS * np.conj(minus))
     if sink_pz < 0:
-        sign = np.where(np.arange(combined.shape[-1]) % 2 == 0, 1.0, -1.0)
-        combined = sign * np.conj(combined)
+        combined = PT_SIGNS * np.conj(combined)
     return combined
 
 
@@ -2081,22 +2083,20 @@ def he_coefficients(
     ``standard``: asymmetric-frame ``gamma0`` definition, Eqs. (46)-(47) of
     arXiv:2209.05373.
     """
+    unit = 2 * np.pi / spatial_extent
+    pfz = sink_pz * unit
+    pix, piy, piz = (component * unit for component in source_momentum)
+    xi = _longitudinal_skewness(source_momentum[2], sink_pz)
     if definition == "lorentz_invariant":
-        unit = 2 * np.pi / spatial_extent
-        pfz, piz = sink_pz * unit, source_momentum[2] * unit
-        ratio = 2 * (pfz - piz) / (pfz + piz)
+        ratio = -2 * xi
         h = np.array([1, 0, ratio, 0, 0, 0, 0, 0], dtype=float)
         e = np.array([-1, 0, -ratio, 0, 2, z_lattice * (pfz + piz), 0, 2 * z_lattice * (pfz - piz)], dtype=float)
         return h, e
-    unit = 2 * np.pi / spatial_extent
     m = float(nucleon_mass_lattice)
-    pfz = sink_pz * unit
-    pix, piy, piz = (component * unit for component in source_momentum)
     qx, qy = -pix, -piy
     ef = math.sqrt(m**2 + pfz**2)
     ei = math.sqrt(m**2 + qx**2 + qy**2 + piz**2)
     ep, em = ef + ei, ef - ei
-    xi = (piz - pfz) / (piz + pfz)
     p0, p3, delta3, z = ep / 2, (pfz + piz) / 2, pfz - piz, z_lattice
     transverse_transfer_squared = qx**2 + qy**2
     h4 = -(m**2 * em * z / (2 * p0 * p3) - m**2 * em * delta3 * z / (4 * p0 * p3**2 * (1 - xi)))
@@ -2130,8 +2130,3 @@ def he_coefficients(
     h = np.array([1, 0, em / p0, h4, 0, h6, 0, h8])
     e = np.array([-1, 0, -em / p0, e4, 2, e6, 0, e8])
     return h, e
-
-
-def skewness(source_momentum: tuple[int, int, int], sink_pz: int) -> float:
-    piz = source_momentum[2]
-    return (piz - sink_pz) / (piz + sink_pz)

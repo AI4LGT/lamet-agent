@@ -546,6 +546,13 @@ zero-skewness Lorentz-invariant definition, `H=A1` and
 the measured separation. The `standard` gamma0 projection also applies its
 explicit `z` factors to the `A4`, `A6`, and `A8` terms.
 
+After solving at both signed separations, combine the amplitudes as
+$\bar A_k(z)=[A_k(+z)+s_k A_k(-z)^*]/2$, where $s=(+,-,+,-,+,-,+,-)$
+(arXiv:2209.05373, Eq. B22). For example, the coefficient of $A_6$ in
+$E$ reverses sign with $z$. Projecting $E$ separately at $+z$ and $-z$
+and then conjugate averaging gives the same result. This check needs
+nonzero separations; at the origin the term vanishes.
+
 External RI′/MOM renormalization multiplies the optionally conjugated bare H/E
 by the supplied complex Z. The example uses measured bare z/a through 20,
 Z coverage through 18, and BG input through 9. The published matched artifact

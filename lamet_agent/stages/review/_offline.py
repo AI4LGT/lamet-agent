@@ -17,12 +17,14 @@ def run(context: ToolContext) -> None:
     metrics = [
         (job_id, name, value)
         for job_id, summary in bundle["review_summaries"].items()
-        for name, value in summary.get("diagnostics", {}).items()
-        if name.startswith(("joint_fit_", "plateau_", "case_consistency_", "phase_check_")) and value is not None
+        if summary.get("stage_id") == "correlator_analysis"
+        and summary.get("physical_metadata", {}).get("target_observable") == "gpd"
+        for name, value in summary.get("fit_quality", {}).items()
+        if name in ("candidate_min_Q", "candidate_q_min", "candidate_quality_passed", "n_failed_samples")
     ]
     coverage = ""
     if metrics:
-        label = "分解诊断" if chinese else "Decomposition diagnostics"
+        label = "GPD 关联函数拟合质量" if chinese else "GPD correlator fit quality"
         rows = [f"**{label}**", "", "| Job | Diagnostic | Value |", "| --- | --- | ---: |"]
         rows.extend(f"| `{job}` | `{name}` | {value} |" for job, name, value in metrics)
         coverage = "\n".join(rows) + "\n\n"

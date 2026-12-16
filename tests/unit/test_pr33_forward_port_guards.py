@@ -9,20 +9,20 @@ import pytest
 from lamet_agent.agent import ToolContext
 from lamet_agent.data import EnsembleData, EnsembleInfo
 from lamet_agent.kernels.implementation import HBAR_C_GEV_FM
-from lamet_agent.stages.correlator_analysis._publish import _longitudinal_skewness
-from lamet_agent.stages.fourier_transform._inspection import _derive_xi, _rephase_measured_gpd, prepare
+from lamet_agent.stages._kinematics import _longitudinal_skewness
+from lamet_agent.stages.fourier_transform._inspection import _rephase_measured_gpd, prepare
 from lamet_agent.stages.fourier_transform.physics import _gpd_output_component
 from lamet_agent.stages.matching._inspection import _context_kernel_parameters
 from lamet_agent.stages.renormalization.physics import hybrid_ratio
 
 
-def test_gpd_xi_zero_average_momentum_is_rejected_at_both_stage_boundaries():
+def test_gpd_xi_uses_initial_minus_final_and_rejects_zero_average_momentum():
     with pytest.raises(ValueError, match="xi is undefined"):
-        _derive_xi(1.0, -1.0)
+        _longitudinal_skewness(1.0, -1.0)
     with pytest.raises(ValueError, match="xi is undefined"):
         _longitudinal_skewness(-1.0, 1.0, required=True)
     assert _longitudinal_skewness(-1.0, 1.0, required=False) is None
-    assert _derive_xi(3.0, 1.0) == pytest.approx(-0.5)
+    assert _longitudinal_skewness(1.0, 3.0) == pytest.approx(-0.5)
 
 
 @pytest.mark.parametrize(

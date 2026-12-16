@@ -11,6 +11,7 @@ import numpy as np
 
 from lamet_agent.agent import ToolContext
 from lamet_agent.kernels.implementation import HBAR_C_GEV_FM
+from lamet_agent.stages._kinematics import _longitudinal_skewness
 from lamet_agent.stages.fourier_transform.physics import (
     _NUCLEON_HADRONS,
     bind_sample_error_mode,
@@ -100,16 +101,6 @@ def _momentum_vector(data: Any, key: str) -> tuple[int, int, int]:
     if not isinstance(value, (list, tuple)) or len(value) != 3:
         raise ValueError(f"Fourier GPD input requires {key} provenance")
     return tuple(int(component) for component in value)
-
-
-def _derive_xi(final_pz: float, initial_pz: float) -> float:
-    denominator = float(final_pz) + float(initial_pz)
-    if not math.isfinite(denominator) or denominator == 0.0:
-        raise ValueError("GPD skewness xi is undefined when final_pz + initial_pz is zero")
-    xi = (float(initial_pz) - float(final_pz)) / denominator
-    if not math.isfinite(xi):
-        raise ValueError("GPD skewness xi must be finite")
-    return xi
 
 
 def _rephase_measured_gpd(data: Any, *, target_phase: str, delta_momentum_gev: float) -> Any:
@@ -276,7 +267,7 @@ def prepare(context: ToolContext) -> tuple[Any, float]:
                 if isinstance(xi_value, (int, float))
                 and not isinstance(xi_value, bool)
                 and math.isfinite(float(xi_value))
-                else _derive_xi(final_pz, initial_pz),
+                else _longitudinal_skewness(initial_pz, final_pz),
             }
         )
         if isinstance(t_value, (int, float)) and not isinstance(t_value, bool):
