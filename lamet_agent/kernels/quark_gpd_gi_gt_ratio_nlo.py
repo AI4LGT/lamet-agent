@@ -1,10 +1,8 @@
-"""GI gamma^t unpolarized quark GPD ratio-scheme NLO kernel."""
-
 from __future__ import annotations
 
 import numpy as np
 
-from lamet_agent.kernels.quark_gpd_gi_gt_hybrid_nlo import _alphas_nloop, _build_matrix
+from lamet_agent.kernels.quark_gpd_gi_gt_hybrid_nlo import _build_matrix
 
 
 def kernel(
@@ -20,23 +18,6 @@ def kernel(
     quad_epsabs: float = 1e-8,
     quad_epsrel: float = 1e-6,
 ) -> np.ndarray:
-    """Apply the regular NLO coefficient with the ratio-scheme subtraction."""
-    positive = {
-        "momentum_gev": momentum_gev,
-        "scale_gev": scale_gev,
-        "eps": eps,
-        "epsilon2": epsilon2,
-        "quad_epsabs": quad_epsabs,
-        "quad_epsrel": quad_epsrel,
-    }
-    for name, value in positive.items():
-        if not np.isfinite(value) or value <= 0.0:
-            raise ValueError(f"{name} must be finite and positive")
-    if not np.isfinite(skewness) or not np.isfinite(hierarchy_ratio):
-        raise ValueError("skewness and hierarchy_ratio must be finite")
-    coupling = _alphas_nloop(float(scale_gev))
-    if not np.isfinite(coupling) or coupling <= 0.0:
-        raise ValueError("scale_gev is outside the supported perturbative coupling domain")
     return _build_matrix(
         x_out,
         x_in,

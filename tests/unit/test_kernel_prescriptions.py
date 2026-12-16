@@ -106,10 +106,12 @@ BUILDERS = ("build_matching_matrix_column_plus", "build_matching_matrix_row_plus
 THRESHOLD_RGR = frozenset({"quark_pdf_gi_gt_hybrid_nlo_rgr_tr", "quark_pdf_gi_gt_hybrid_nnlo_rgr_tr",
                            "quark_pdf_gi_gt_hybrid_nlo_rgr_lrr_tr", "quark_pdf_gi_gt_hybrid_nnlo_rgr_lrr_tr"})
 
-# These kernels construct their own full-grid column subtraction instead of
-# calling the generic builder instrumented below.
-DIRECT_COLUMN_PLUS = frozenset({
+# These GPD kernels build their own matrices instead of calling the generic
+# builders instrumented below. Hybrid and ratio integrate a common finite
+# window with a cutoff. RI/MOM subtracts each full-grid column sum.
+GPD_MATRIX_KERNELS = frozenset({
     "quark_gpd_gi_gt_hybrid_nlo",
+    "quark_gpd_gi_gt_ratio_nlo",
     "quark_gpd_gi_gt_ri_mom_nlo",
 })
 
@@ -142,7 +144,21 @@ def _builders_used(kernel_id: str, grid: np.ndarray) -> set[str]:
 def test_every_kernel_declares_one_plus_prescription() -> None:
     assert not COLUMN_PLUS & ROW_PLUS
     assert set(list_kernel_ids()) == (
-        COLUMN_PLUS | ROW_PLUS | GENERAL_RGR | THRESHOLD_RGR | DIRECT_COLUMN_PLUS | {"tmdwf_gi_unlo"}
+        COLUMN_PLUS | ROW_PLUS | GENERAL_RGR | THRESHOLD_RGR | GPD_MATRIX_KERNELS | {"tmdwf_gi_unlo"}
+    )
+
+
+def test_gpd_ratio_matches_the_zero_switch_limit_of_hybrid() -> None:
+    x_in = np.array([-0.8, -0.6, -0.3, 0.0, 0.3, 0.5, 0.8])
+    x_out = np.array([-0.23, 0.05, 0.38])
+    parameters = {"momentum_gev": 2.0, "scale_gev": 2.0, "skewness": 0.3}
+    ratio = load_kernel("quark_gpd_gi_gt_ratio_nlo")
+    hybrid = load_kernel("quark_gpd_gi_gt_hybrid_nlo")
+    np.testing.assert_allclose(
+        ratio(x_out, x_in, **parameters),
+        hybrid(x_out, x_in, zs_fm=1e-10, **parameters),
+        rtol=0.0,
+        atol=1e-9,
     )
 
 

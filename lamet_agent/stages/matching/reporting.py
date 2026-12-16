@@ -73,10 +73,7 @@ def _common_intervals(record: StageReportRecord) -> list[tuple[float, float]]:
 def _diagnostics(
     record: StageReportRecord,
 ) -> tuple[float | complex | None, float | complex | None, float | None]:
-    if (
-        _record_kernel_id(record) == "quark_gpd_gi_gt_ri_mom_nlo"
-        and (record.output.dims != ["x"] or record.inputs["quasi"].dims != ["x"])
-    ):
+    if record.output.dims != ["x"] or record.inputs["quasi"].dims != ["x"]:
         return None, None, None
     intervals = _common_intervals(record)
     if not intervals:
@@ -189,6 +186,7 @@ def _collinear_report_lines(*, records: tuple[StageReportRecord, ...], artifact_
         ),
     ]
     cached_diagnostics: dict[str, tuple[float | complex | None, float | complex | None, float | None]] = {}
+    cached_kinematics: dict[str, tuple[bool, str, str]] = {}
     for record in records:
         attrs = output_attrs(record)
         quasi = record.inputs["quasi"]
@@ -200,6 +198,7 @@ def _collinear_report_lines(*, records: tuple[StageReportRecord, ...], artifact_
             if is_gpd and quasi.attrs.get("momentum_gev") == 0.0
             else format_value(quasi.attrs.get("xi")) if is_gpd else "n/a"
         )
+        cached_kinematics[record.job_id] = is_gpd, q2, xi
         quasi_integral, matched_integral, relative = _diagnostics(record)
         cached_diagnostics[record.job_id] = (quasi_integral, matched_integral, relative)
         lines.append(
@@ -313,23 +312,10 @@ def _collinear_report_lines(*, records: tuple[StageReportRecord, ...], artifact_
         quasi_integral, matched_integral, relative = cached_diagnostics[record.job_id]
         quasi = record.inputs["quasi"]
         ri_mom_input = quasi.attrs.get("renormalization_scheme") == "ri_mom"
-        is_gpd = str(quasi.attrs.get("target_observable", attrs.get("target_observable", ""))).lower() == "gpd"
-        q2_value = -float(quasi.attrs["t_gev2"]) if is_gpd and quasi.attrs.get("t_gev2") is not None else None
-        q2 = format_value(0.0 if q2_value == 0.0 else q2_value) if q2_value is not None else "n/a"
-        xi = (
-            "undefined"
-            if is_gpd and quasi.attrs.get("momentum_gev") == 0.0
-            else format_value(quasi.attrs.get("xi")) if is_gpd else "n/a"
-        )
+        is_gpd, q2, xi = cached_kinematics[record.job_id]
         scale = float(attrs.get("output_scale", 1.0))
-        ri_mom_multidimensional = (
-            _record_kernel_id(record) == "quark_gpd_gi_gt_ri_mom_nlo" and record.output.dims != ["x"]
-        )
-        mirrored = (
-            not ri_mom_multidimensional
-            and abs(scale - 1.0) > 1e-12
-            and is_even_about_zero(record.output)
-        )
+        multidimensional = quasi.dims != ["x"] or record.output.dims != ["x"]
+        mirrored = not multidimensional and abs(scale - 1.0) > 1e-12 and is_even_about_zero(record.output)
         gap = _has_interior_gap(record.output)
         intervals = _common_intervals(record)
         ri_scale_rows = []
@@ -397,10 +383,10 @@ def _collinear_report_lines(*, records: tuple[StageReportRecord, ...], artifact_
                 f"{'%' if relative is not None else ''}",
                 *(
                     [
-                        "- The multidimensional GPD output is retained by channel; a single one-dimensional "
+                        "- The multidimensional output is retained by channel; a single one-dimensional "
                         "partial-integral diagnostic is not defined for this result."
                     ]
-                    if ri_mom_multidimensional
+                    if multidimensional
                     else []
                 ),
                 f"- Fourier projection scale: {format_value(scale)}",

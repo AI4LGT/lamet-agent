@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from lamet_agent.data import EnsembleData
+from lamet_agent.data import EnsembleData, EnsembleInfo
 from lamet_agent.kernels import load_kernel, matching_kernel_id
 from lamet_agent.stages._reporting import StageReportRecord
 from lamet_agent.stages.matching._inspection import _context_kernel_parameters
@@ -104,6 +104,8 @@ def test_first_order_is_i_minus_c_and_scale_is_converted_from_gev_and_fm():
 
 def test_grid_and_ri_scale_domain_are_enforced():
     kernel = load_kernel(KERNEL_ID)
+    with pytest.raises(ValueError, match="both signs"):
+        kernel(np.array([0.25, 0.75]), np.array([0.25, 0.75]), **_kernel_args())
     with pytest.raises(ValueError, match="x=0"):
         kernel(np.array([-1.0, 0.0, 1.0]), np.array([-1.0, 0.0, 1.0]), **_kernel_args())
     with pytest.raises(ValueError, match="r=.*> 1"):
@@ -139,6 +141,7 @@ def test_ri_mom_inspection_validates_and_binds_subtraction_point():
         ("hybrid", "full", "", False),
         ("hybrid", "valence", "full_complex", False),
         ("ri_mom", "u-d", "", True),
+        ("ri_mom", "u-d", "post_ft_signed_y", False),
         ("ri_mom", ["u-d", "u+d"], "", False),
         ("ri_mom", "u+d", "", False),
     ],
@@ -171,6 +174,7 @@ def test_gpd_scalar_matching_requires_projected_valence_or_isovector_channel(
     else:
         attrs = _attrs(
             renormalization_scheme=scheme,
+            gpd_projection_mode=projection,
             ri_mom_projector="pslash",
             mu_r_lattice=1.95145938007,
             pz_r_lattice=1.0471975512,
@@ -221,13 +225,14 @@ def test_gpd_scalar_matching_requires_projected_valence_or_isovector_channel(
             "quark_gpd_gi_gt_ri_mom_nlo" if scheme == "ri_mom" else "quark_pdf_gi_gt_hybrid_nlo"
         )
     else:
-        with pytest.raises(ValueError, match="upstream valence projection or flavor='u-d'"):
+        reason = "full signed distribution" if scheme == "ri_mom" else "upstream valence projection or flavor='u-d'"
+        with pytest.raises(ValueError, match=reason):
             _inspection.run(context)
 
 
 def test_matching_inspection_accepts_sliced_isovector_gpd_flavor(monkeypatch, tmp_path):
     from lamet_agent.agent import ToolContext
-    from lamet_agent.stages.matching import _inspection
+    from lamet_agent.stages.matching import _apply, _inspection
 
     attrs = _attrs(
         ri_mom_projector="pslash",
@@ -239,7 +244,7 @@ def test_matching_inspection_accepts_sliced_isovector_gpd_flavor(monkeypatch, tm
         momentum_gev=1.2,
     )
     quasi = EnsembleData(
-        None,
+        EnsembleInfo("synthetic", "a09", 0.09, 0.09, 64, 128, 0.14),
         "bootstrap",
         [np.ones((2, 4)), np.ones((2, 4))],
         ["gpd", "x"],
@@ -255,17 +260,23 @@ def test_matching_inspection_accepts_sliced_isovector_gpd_flavor(monkeypatch, tm
         scale_gev: float,
         mu_r_lattice: float,
         pz_r_lattice: float,
+        lattice_spacing_fm: float,
     ) -> np.ndarray:
+        assert lattice_spacing_fm == quasi.ensemble.a_s
+        assert momentum_gev == 1.2 and scale_gev == 2.0
         return np.eye(len(x_out), len(x_in))
 
     monkeypatch.setattr(_inspection, "load_kernel", lambda *args, **kwargs: kernel)
     monkeypatch.setattr(_inspection, "load_kernel_document", lambda *args, **kwargs: "formula")
     context = ToolContext(
-        {"metadata": {"workers": 1}},
+        {"metadata": {"workers": 1, "sample_error_mode": "variance"}},
         tmp_path / "manifest.json",
         "perturbative_matching",
         "match",
-        {"order": "nlo", "mu": 2.0, "lc_x_ls": quasi.coords["x"], "kernel_parameters": {}},
+        {
+            "order": "nlo", "mu": 2.0, "lc_x_ls": quasi.coords["x"],
+            "kernel_parameters": {"lattice_spacing_fm": 0.1, "momentum_gev": 1.9, "scale_gev": 3.0},
+        },
         {"quasi": quasi},
         {},
         {},
@@ -275,6 +286,9 @@ def test_matching_inspection_accepts_sliced_isovector_gpd_flavor(monkeypatch, tm
 
     _inspection.run(context)
     assert context.params["kernel_id"] == KERNEL_ID
+    _apply.run(context)
+    assert context.output.attrs["lattice_spacing_fm"] == quasi.ensemble.a_s
+    assert "lattice_spacing_fm" not in json.loads(context.output.attrs["kernel_parameters"])
 
 
 def test_kernel_uses_the_existing_signature_contract():
@@ -289,15 +303,19 @@ def test_kernel_uses_the_existing_signature_contract():
     assert not _kernel_parameter_issues(kernel, parameters)
 
 
-def test_gpd_multidimensional_output_is_reported_without_collapsing_components(tmp_path):
+@pytest.mark.parametrize(
+    ("scheme", "kernel_id", "xi"),
+    [("ri_mom", KERNEL_ID, 0.0), ("ratio", "quark_gpd_gi_gt_ratio_nlo", 0.2),
+     ("hybrid", "quark_pdf_gi_gt_hybrid_nlo", 0.0)],
+)
+def test_gpd_multidimensional_output_is_reported_without_collapsing_components(tmp_path, scheme, kernel_id, xi):
     x = np.linspace(-1.0, 1.0, 8)
     values = np.ones((2, 2, 1, len(x)))
     attrs = {
-        "kernel_id": KERNEL_ID,
-        "renormalization_scheme": "ri_mom",
-        "output_renormalization_scheme": "msbar",
+        "kernel_id": kernel_id,
+        "renormalization_scheme": scheme,
         "momentum_gev": 1.2,
-        "xi": 0.0,
+        "xi": xi,
         "target_observable": "gpd",
         "source_component": "re",
         "output_component": "re",
@@ -311,11 +329,13 @@ def test_gpd_multidimensional_output_is_reported_without_collapsing_components(t
         {"gpd": ["H", "E"], "flavor": ["u-d"], "x": list(x)},
         attrs=attrs,
     )
-    matched_attrs = dict(attrs) | {
-        "renormalization_scheme": "msbar",
-        "input_renormalization_scheme": "ri_mom",
-        "matching": "RI'/MOM pslash NLO",
-    }
+    matched_attrs = dict(attrs)
+    if scheme == "ri_mom":
+        matched_attrs.update(
+            renormalization_scheme="msbar",
+            input_renormalization_scheme="ri_mom",
+            output_renormalization_scheme="msbar",
+        )
     matched = EnsembleData(
         None,
         "bootstrap",
@@ -335,14 +355,19 @@ def test_gpd_multidimensional_output_is_reported_without_collapsing_components(t
 
     assert _diagnostics(item) == (None, None, None)
     text = write_stage_report(records=(item,), artifact_directory=tmp_path).read_text(encoding="utf-8")
-    assert "RI'/MOM pslash projector" in text
-    assert "input renormalization scheme | `ri_mom`" in text
-    assert "output renormalization scheme | `msbar`" in text
+    if scheme == "ri_mom":
+        assert "RI'/MOM pslash projector" in text
+        assert "input renormalization scheme | `ri_mom`" in text
+        assert "output renormalization scheme | `msbar`" in text
+    if scheme == "hybrid":
+        assert "use the existing quark-PDF coefficient" in text
     assert "quasi partial integral | matched partial integral" in text
     assert "| n/a | n/a | n/a |" in text
+    assert "retained by channel" in text
 
 
-def test_matching_plot_slices_gpd_flavor_and_preserves_non_x_units(tmp_path, monkeypatch):
+@pytest.mark.parametrize("window", [{"start": -0.25, "stop": 0.75}, [0.1], [0.1, 0.2]])
+def test_matching_plot_slices_gpd_flavor_and_preserves_non_x_units(tmp_path, monkeypatch, window):
     from lamet_agent.agent import ToolContext
     from lamet_agent.stages.matching import _apply
 
@@ -380,9 +405,10 @@ def test_matching_plot_slices_gpd_flavor_and_preserves_non_x_units(tmp_path, mon
     kernel_grids = []
     monkeypatch.setattr(_apply, "start_plot", lambda: None)
     monkeypatch.setattr(_apply, "hline", lambda *args, **kwargs: None)
-    monkeypatch.setattr(
-        _apply, "errorband", lambda x_values, y_values, **kwargs: curves.append((kwargs["label"], x_values, y_values))
-    )
+    for draw in ("errorband", "errorline"):
+        monkeypatch.setattr(
+            _apply, draw, lambda x_values, y_values, **kwargs: curves.append((kwargs["label"], x_values, y_values))
+        )
     monkeypatch.setattr(_apply, "configure_plot", lambda **kwargs: layouts.append(kwargs))
     monkeypatch.setattr(_apply, "save_figure", lambda *paths: None)
     context = ToolContext(
@@ -392,7 +418,7 @@ def test_matching_plot_slices_gpd_flavor_and_preserves_non_x_units(tmp_path, mon
         "gpd_match",
         {
             "kernel_id": "identity", "order": "nlo", "resummation": "", "mu": 2.0,
-            "lc_x_ls": {"start": -0.25, "stop": 0.75}, "kernel_parameters": {},
+            "lc_x_ls": window, "kernel_parameters": {},
         },
         {},
         {},
@@ -413,14 +439,17 @@ def test_matching_plot_slices_gpd_flavor_and_preserves_non_x_units(tmp_path, mon
 
     _apply.run(context)
 
-    assert len(curves) == 8
+    expected_x = [-0.25, 0.25, 0.75] if isinstance(window, dict) else window
+    assert len(curves) == (8 if isinstance(window, dict) else 4)
     assert all(
-        np.asarray(x_values).shape == (3,) and np.asarray(y_values).shape == (3,)
+        np.asarray(x_values).shape == (len(expected_x),) and np.asarray(y_values).shape == (len(expected_x),)
         for _, x_values, y_values in curves
     )
-    np.testing.assert_array_equal(kernel_grids[0][0], [-0.25, 0.25, 0.75])
+    np.testing.assert_array_equal(kernel_grids[0][0], expected_x)
     np.testing.assert_array_equal(kernel_grids[0][1], x)
-    assert layouts[0]["xlim"] == (-0.25, 0.75)
+    assert layouts[0]["xlim"] == pytest.approx(
+        (expected_x[0], expected_x[-1]) if len(expected_x) > 1 else (0.09, 0.11)
+    )
     assert layouts[0]["legend_below"] is True
     assert "$Q^2=0.40" in layouts[0]["title"]
     assert any("gpd=H" in label and "flavor=u-d" in label for label, _, _ in curves)

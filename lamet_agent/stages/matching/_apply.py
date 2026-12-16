@@ -14,20 +14,13 @@ from lamet_agent.stages._reporting import grid_segments, kinematic_series_label
 from lamet_agent.plotting import (
     configure_plot,
     errorband,
+    errorline,
     hline,
     save_figure,
     series_color,
     start_plot,
 )
-from lamet_agent.stages.matching.physics import apply_matrix, select_output_component
-
-
-def _one(value):
-    if isinstance(value, list):
-        if len(value) != 1:
-            raise ValueError("matching accepts one quasi source")
-        return value[0]
-    return value
+from lamet_agent.stages.matching.physics import apply_matrix, is_even_about_zero, select_output_component
 
 
 def run(context: ToolContext) -> dict[str, object]:
@@ -56,12 +49,15 @@ def run(context: ToolContext) -> dict[str, object]:
         "momentum_gev": float(momentum),
         "scale_gev": float(context.params["mu"]),
     }
-    scheme = str(data.attrs["renormalization_scheme"]).strip().lower()
-    if scheme == "hybrid":
-        kernel_arguments["zs_fm"] = float(data.attrs["zs_fm"])
-    kernel_arguments.update(kernel_parameters)
-    if "lattice_spacing_fm" in context.state.get("kernel_inspection", {}).get("parameters", []):
-        kernel_arguments["lattice_spacing_fm"] = float(data.ensemble.a_s)
+    scheme = context.state.get("kernel_inspection", {}).get("scheme")
+    if scheme is None:
+        scheme = str(data.attrs["renormalization_scheme"]).strip().lower()
+    parameter_values = context.state.get("kernel_parameter_values")
+    if parameter_values is None:
+        parameter_values = kernel_parameters
+        if scheme == "hybrid":
+            parameter_values = {"zs_fm": float(data.attrs["zs_fm"]), **parameter_values}
+    kernel_arguments.update(parameter_values)
     matrix = kernel(**kernel_arguments)
     matrix = np.asarray(matrix)
     if matrix.shape != (len(x_out), len(x_in)) or not np.all(np.isfinite(matrix)):
@@ -189,14 +185,18 @@ def write_result_plot(
     quasi_label = "Quasi" if compact_labels else f"quasi, {kinematic_label}"
     matched_label = "Light-cone" if compact_labels else f"light-cone, {kinematic_label}"
     plot_x_min, plot_x_max = x_limits
+    matched_x = list(matched.coords["x"])
+    if plot_x_min < 0.0 <= matched_x[-1] and not compact_labels and is_even_about_zero(quasi):
+        matched_x = [value for value in matched_x if value >= 0.0]
+        matched = matched.at("x", matched_x)
+        plot_x_min = 0.0
     quasi_plot_x = [
         value for value in quasi.coords["x"] if plot_x_min - 1e-12 <= float(value) <= plot_x_max + 1e-12
     ]
-    quasi_for_plot = quasi.at("x", quasi_plot_x)
-    base_series = (
-        (quasi_for_plot, quasi_plot_x, quasi_label),
-        (matched, list(matched.coords["x"]), matched_label),
-    )
+    base_series = []
+    if quasi_plot_x:
+        base_series.append((quasi.at("x", quasi_plot_x), quasi_plot_x, quasi_label))
+    base_series.append((matched, matched_x, matched_label))
     series = []
     start_plot()
     hline(0.0, color="black")
@@ -233,12 +233,16 @@ def write_result_plot(
             plot_min = min(plot_min, float(np.min(center - error)))
             plot_max = max(plot_max, float(np.max(center + error)))
             for segment_index, indices in enumerate(grid_segments(x_values)):
-                errorband(
+                draw = errorline if len(indices) == 1 else errorband
+                draw(
                     np.asarray(x_values)[indices],
                     component[indices],
                     color=color,
                     label=component_label if segment_index == 0 else None,
                 )
+    if plot_x_min == plot_x_max:
+        plot_x_min -= 0.01
+        plot_x_max += 0.01
     configure_plot(
         xlabel=r"$x$",
         ylabel="GPD distribution" if is_gpd else "distribution",

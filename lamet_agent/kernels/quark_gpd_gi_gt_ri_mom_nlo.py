@@ -1,5 +1,3 @@
-"""RI'/MOM pslash NLO matrix matching for xi=0 quark distributions."""
-
 from __future__ import annotations
 
 from typing import Literal
@@ -47,23 +45,18 @@ def kernel(
     pz_r_lattice: float = 1.0471975512,
     inversion: Literal["inverse", "first_order"] = "inverse",
 ) -> np.ndarray:
-    """Return selected rows of ``I+C`` after forming C on the full input grid.
-
-    The diagonal is fixed by the discretized plus prescription column by column
-    on the complete quasi grid, so selecting output x rows cannot change it.
-    ``scale_gev`` and ``momentum_gev`` are converted to lattice units using a.
-    """
     x = np.asarray(x_in, dtype=float)
     rows = np.asarray(x_out, dtype=float)
     dx = np.diff(x) if x.ndim == 1 else np.empty(0)
     if (
         x.ndim != 1
         or x.size < 2
+        or not x[0] < 0.0 < x[-1]
         or not np.all(np.isfinite(x))
         or np.any(dx <= 0.0)
         or not np.allclose(dx, dx[0], rtol=1e-6, atol=0.0)
     ):
-        raise ValueError("RI/MOM matching requires a strictly increasing uniform full quasi x grid")
+        raise ValueError("RI/MOM matching requires a strictly increasing uniform quasi grid spanning both signs of x")
     if rows.ndim != 1 or not np.all(np.isfinite(rows)):
         raise ValueError("RI/MOM output x values must be a finite one-dimensional array")
     if np.any(np.abs(x) < 1e-12):
@@ -88,8 +81,6 @@ def kernel(
     if not np.isfinite(r) or r <= 1.0:
         raise ValueError("RI'/MOM pslash kernel requires r=mu_R^2/pz_R^2 > 1")
 
-    # The closed form subtracts terms of order 1/(r-1). Near the boundary
-    # double precision loses relative accuracy; no limiting prescription is implemented.
     if r - 1.0 < 1e-6:
         raise ValueError("RI/MOM subtraction point is too close to r=1 for this double-precision expression")
     momentum_lattice = momentum_gev * lattice_spacing_fm / HBAR_C_GEV_FM

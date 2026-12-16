@@ -397,10 +397,11 @@ order=nlo, resummation=""
 
 - 只有有限斜度公式要求 $\xi\ne0$。当 $\xi=0$ 时，GI 未极化夸克 $\gamma^t$ 的 hybrid 任务调用同阶 PDF 系数，例如 `quark_pdf_gi_gt_hybrid_nlo`。这不改变输入 GPD 的 $t$ 或分量。
 - `matching` 从上游读取 `xi`，若另传 `kernel_parameters.skewness` 则核对一致性。`id` 只标记任务，不选择 kernel。
-- Q200 的 RI/MOM 路径要求 $\xi=0$、NLO、无重求和，使用 `quark_gpd_gi_gt_ri_mom_nlo`。
+- Q200 的 RI/MOM 路径要求 $\xi=0$、NLO、无重求和，使用 `quark_gpd_gi_gt_ri_mom_nlo`。输入为未做价夸克投影的 `u-d`，均匀网格须同时覆盖正负 $x$ 且不含零点。先在完整网格构造矩阵，再按 `lc_x_ls` 取输出行。
+- RI/MOM 的 $P_z$ 和格距取自上游，目标尺度取自 `mu`；不要在 `kernel_parameters` 重设这些量。
 - 这些 GPD kernel 只适用于未极化矢量输入。
 - `sector=valence` 是投影后的价夸克通道，不能当作完整 signed-$x$ 分布。`u-d` 则是味组合，两者含义不同。
-- 有限斜度 kernel 要求均匀输入网格且避开 $\pm\xi$。
+- 有限斜度 kernel 接受严格递增的非均匀输入网格，输入节点可包含 $\pm\xi$。输出网格须避开 $\pm\xi$，并满足 `epsilon2` 的距离约束。
 
 **Owner：** GPD matching kernel **@YushanSu2022 @faith1-lx**（issue #5）；GPD `skewness`/符号约定由 kernel owner 与分析组确认。
 
@@ -408,7 +409,7 @@ order=nlo, resummation=""
 
 - 用 `sector=full` 的 FT 输出做 matching；
 - 按 scheme、$\xi$、阶数核对 `kernel_id`；同输入、同网格的零斜度 hybrid NLO 两个任务应逐样本相等；
-- 对有限斜度检查 `skewness == xi`、`x_in` 均匀且无 $\pm\xi$；
+- 对有限斜度检查 `skewness == xi`、`x_in` 严格递增、`x_out` 避开 $\pm\xi$ 并满足 `epsilon2` 的距离约束；
 - 检查输出 `x`/`kernel_id`/`mu`/`zs_fm` provenance。
 
 ## 7. Extrapolation 与 systematics

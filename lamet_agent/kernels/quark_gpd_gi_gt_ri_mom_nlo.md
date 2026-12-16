@@ -24,7 +24,11 @@ output rows. `momentum_gev` and `scale_gev` are converted to lattice units as
 already specified in lattice units.
 
 The implemented support is GPD skewness `xi=0`, the RI'/MOM `pslash` projector, `r_R-1 >= 1e-6`,
-and fixed NLO. The x input grid must be uniform and must not contain `x=0`.
+and fixed NLO. Use the full signed `u-d` input before any valence projection.
+The uniform input grid must cover negative and positive x without a node at
+`x=0`. The two sides contribute to the same column subtraction. The stage
+sets the grids, boost, target scale and lattice spacing from the quasi data,
+`lc_x_ls` and `mu`; these are not RI/MOM kernel overrides.
 The default RI parameters are `alpha_s=0.4044`, `mu_R=1.95145938007`, and
 `pz_R=pi/3` in lattice units.
 

@@ -4077,6 +4077,10 @@ def test_migrated_kernel_code_has_no_legacy_imports_or_embedded_documentation() 
                     path.stem == "quark_pdf_gi_gt_hybrid_nnlo_rgr"
                     and node.module == "lamet_agent.kernels.quark_pdf_gi_gt_hybrid_nnlo"
                 ) or (
+                    path.stem == "quark_gpd_gi_gt_ratio_nlo"
+                    and node.module == "lamet_agent.kernels.quark_gpd_gi_gt_hybrid_nlo"
+                    and [alias.name for alias in node.names] == ["_build_matrix"]
+                ) or (
                     path.stem in {"quark_pdf_gi_gt_hybrid_nnlo_rgr_tr", "quark_pdf_gi_gt_hybrid_nlo_rgr_lrr_tr"}
                     and node.module in {
                         "lamet_agent.kernels.quark_pdf_gi_gt_hybrid_nnlo",

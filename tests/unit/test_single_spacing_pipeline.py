@@ -154,8 +154,6 @@ def test_single_spacing_manifest_to_matching(tmp_path, monkeypatch, observable, 
             },
         },
     }
-    if observable == "gpd":
-        document["stages"]["matching"]["jobs"][0]["kernel_parameters"] = {"skewness": 0.125}
     path = tmp_path / "manifest.json"
     path.write_text(json.dumps(document, indent=2), encoding="utf-8")
     manifest = load_manifest(path)
@@ -176,6 +174,9 @@ def test_single_spacing_manifest_to_matching(tmp_path, monkeypatch, observable, 
         assert np.any(output.real.sdev > 0)
     assert outputs["fourier"].attrs["zs_fm"] == 0.27
     assert outputs["fourier"].attrs["renormalization_scheme"] == "hybrid"
+    if observable == "gpd":
+        for stage in ("fourier", "matched"):
+            assert outputs[stage].attrs["xi"] == pytest.approx((7 - 9) / (7 + 9))
     assert outputs["matched"].dims == ["x"]
     assert set(result["stage_reports"]) == {"renormalization", "fourier_transform", "matching"}
     for job in manifest.jobs:
