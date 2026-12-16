@@ -12,6 +12,7 @@ from lamet_agent.stages._reporting import (
     StageReportRecord,
     describe_grid,
     format_value,
+    kinematic_series_label,
     output_attrs,
     stage_overlay_lines,
     write_report,
@@ -114,7 +115,7 @@ coordinate coverage are inherited from the fitted factor.
 """.strip()
 
 
-_SCHEME_LABELS = {"ratio": "ratio", "hybrid": "hybrid", "msbar": "MSbar"}
+_SCHEME_LABELS = {"ratio": "ratio", "hybrid": "hybrid", "msbar": "MSbar", "ri_mom": "RI/MOM"}
 _POLICY_LABELS = {
     "strict": "require full target/factor overlap",
     "intersection": "keep only the common z range",
@@ -141,9 +142,38 @@ def _method_text(records: tuple[StageReportRecord, ...]) -> list[str]:
                 "sample-bearing scalar. Shared bootstrap groups retain their correlations across all jobs; "
                 "independent groups use separate random streams within one common replica frame."
             )
+        elif strategy == "single_spacing_self_renormalization":
+            title = "Single-spacing self-renormalization (hybrid ratio)"
+            formula = (
+                "Following [arXiv:2312.10829](https://arxiv.org/abs/2312.10829), fit the real "
+                "zero-momentum PDF reference to $B e^{-\\delta m |z|}$ at long distance, then fit "
+                "$\\ln(C_0/h^B)-\\delta m |z|/(\\hbar c)=m_0|z|/(\\hbar c)+c$ at explicitly selected "
+                "short distances. Lengths are in fm, masses in GeV, and exponents use length divided by "
+                "$\\hbar c$. The ratio uses the reference at $|z|$ "
+                "below the switch; above it, divide by the reference at $z_s$ and multiply by "
+                "$e^{(\\delta m+m_0)(|z|-z_s)/(\\hbar c)}$. Mass and denominator uncertainties are propagated "
+                "replica by replica. GPD local form factors are preserved. The diagnostic scan does "
+                "not automatically establish a plateau or remove finite-spacing errors."
+            )
         elif strategy == "self_renormalization":
             title = f"Self-renormalization ({scheme_label} prescription)"
             formula = _SELF_HYBRID if scheme == "hybrid" else _SELF_MSBAR if scheme == "msbar" else _SELF_RATIO
+        elif scheme == "ri_mom":
+            title = "RI/MOM renormalization with an external Z(z) table"
+            conjugates = {
+                bool(record.params.get("conjugate", True))
+                for record in records
+                if record.params["strategy"] == strategy and record.params["scheme"] == scheme
+            }
+            conjugate = conjugates != {False}
+            operation = "conj(X_bare)" if conjugate else "X_bare"
+            formula = (
+                f"Each sample is multiplied by the supplied complex factor, X_R(z) = {operation} Z(z), "
+                "using integer z/a coordinates. Every target coordinate retained after the optional cutoff must "
+                "match a table row. Uncertainties listed for Z are not propagated. "
+                "The RI'/MOM subtraction point is reported in the job settings "
+                "as dimensionless a*mu_R and a*p_z^R; it is not inferred from the output momentum."
+            )
         else:
             title = f"External denominator ({scheme_label} prescription)"
             formula = _EXTERNAL_HYBRID if scheme == "hybrid" else _EXTERNAL_RATIO
@@ -175,7 +205,11 @@ def _load_plot_data(record: StageReportRecord) -> dict[str, object] | None:
 
 def _record_momentum_label(record: StageReportRecord) -> str:
     attrs = output_attrs(record)
-    return momentum_label(attrs.get("momentum_gev"), momentum=attrs.get("momentum"), default=record.job_id)
+    value = attrs.get("momentum_gev")
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value)):
+        momentum_symbol = r"P_z" if attrs.get("longitudinal_direction") is not None else "P"
+        return rf"${momentum_symbol}={float(value):.2f}\,\mathrm{{GeV}}$"
+    return momentum_label(value, momentum=attrs.get("momentum"), default=record.job_id)
 
 
 def _record_spacing_label(record: StageReportRecord) -> str:
@@ -183,6 +217,14 @@ def _record_spacing_label(record: StageReportRecord) -> str:
 
 
 def _combined_series_label(record: StageReportRecord) -> str:
+    attrs = output_attrs(record)
+    label = kinematic_series_label(
+        attrs,
+        spacing_fm=getattr(record.output.ensemble, "a_s", None),
+        fallback="",
+    )
+    if label:
+        return label
     momentum = _record_momentum_label(record)
     spacing = record.output.ensemble.a_s
     if isinstance(spacing, (int, float)) and not isinstance(spacing, bool) and math.isfinite(float(spacing)):
@@ -344,6 +386,8 @@ def _coverage_text(record: StageReportRecord, diagnostics: dict[str, Any]) -> st
 
 
 def _operation_label(record: StageReportRecord) -> str:
+    if record.params.get("strategy") == "single_spacing_self_renormalization" and record.params["type"] == "fit":
+        return "Fit single-spacing mass parameters"
     if record.params.get("strategy") == "tmd_ratio":
         return str(record.params["operation"])
     if record.params["type"] == "fit":
@@ -352,6 +396,10 @@ def _operation_label(record: StageReportRecord) -> str:
 
 
 def _physical_result_label(record: StageReportRecord) -> str:
+    if record.params.get("strategy") == "single_spacing_self_renormalization" and record.params["type"] == "fit":
+        return r"$\delta m, m_0, \delta m+m_0$ (GeV)"
+    if "gpd" in record.output.dims:
+        return "renormalized GPD H/E"
     return r"$Z_R(z,a)$" if record.params["type"] == "fit" else r"$h^R(z)$"
 
 
@@ -365,8 +413,12 @@ def _prescription_label(record: StageReportRecord) -> str:
     scheme = _SCHEME_LABELS.get(str(record.params.get("scheme")), str(record.params.get("scheme")))
     if record.params.get("strategy") == "tmd_ratio":
         return "CG TMD ratio"
+    if record.params.get("strategy") == "single_spacing_self_renormalization":
+        return "Single-spacing self-renormalization, hybrid"
     if record.params.get("strategy") == "self_renormalization":
         return f"Self-renormalization, {scheme}"
+    if record.params.get("scheme") == "ri_mom":
+        return "External RI'/MOM Z(z) factor"
     return f"External denominator, {scheme}"
 
 
@@ -390,26 +442,17 @@ def _grouped_overlay_lines(records: tuple[StageReportRecord, ...], artifact_dire
         spacing = record.output.ensemble.a_s
         if isinstance(spacing, (int, float)) and not isinstance(spacing, bool) and math.isfinite(float(spacing)):
             by_spacing.setdefault(round(float(spacing), 12), []).append(record)
-    spacing_groups = [(spacing, group) for spacing, group in sorted(by_spacing.items()) if len(group) >= 2]
-    if spacing_groups:
-        lines.extend(["### Fixed lattice spacing", ""])
-        for spacing, group in spacing_groups:
-            lines.extend(
-                stage_overlay_lines(
-                    tuple(group), artifact_directory, coordinate="z",
-                    stem=f"renormalized_a{_float_slug(spacing)}fm",
-                    ylabel=RENORMALIZED_MATRIX_ELEMENT_LABELS, xlabel=Z_FM_LABEL,
-                    series_label=_record_momentum_label,
-                )
-            )
-
+    spacing_groups = [
+        (f"renormalized_a{_float_slug(spacing)}fm", group)
+        for spacing, group in sorted(by_spacing.items()) if len(group) >= 2
+    ]
     by_momentum: dict[tuple[str, object], list[StageReportRecord]] = {}
     for record in apply_records:
         key = _momentum_key(record)
         if key is not None:
             by_momentum.setdefault(key, []).append(record)
     momentum_groups = [
-        group
+        (f"discrete_effect_{_momentum_stem(group[0])}", group)
         for _key, group in sorted(by_momentum.items(), key=lambda item: str(item[0]))
         if len({
             round(float(record.output.ensemble.a_s), 12)
@@ -419,15 +462,25 @@ def _grouped_overlay_lines(records: tuple[StageReportRecord, ...], artifact_dire
             and math.isfinite(float(record.output.ensemble.a_s))
         }) >= 2
     ]
-    if momentum_groups:
-        lines.extend(["### Fixed momentum: lattice-spacing dependence", ""])
-        for group in momentum_groups:
+    for title, groups in (
+        ("### Fixed lattice spacing", spacing_groups),
+        ("### Fixed momentum: lattice-spacing dependence", momentum_groups),
+    ):
+        if groups:
+            lines.extend([title, ""])
+        for stem, group in groups:
             lines.extend(
                 stage_overlay_lines(
                     tuple(group), artifact_directory, coordinate="z",
-                    stem=f"discrete_effect_{_momentum_stem(group[0])}",
-                    ylabel=RENORMALIZED_MATRIX_ELEMENT_LABELS, xlabel=Z_FM_LABEL,
-                    series_label=_record_spacing_label,
+                    stem=stem,
+                    ylabel=RENORMALIZED_MATRIX_ELEMENT_LABELS,
+                    xlabel=Z_FM_LABEL,
+                    series_label=_combined_series_label,
+                    legend_below=all(
+                        str(output_attrs(record).get("target_observable", "")).lower() == "gpd"
+                        for record in group
+                    ),
+                    separate_zero_transfer=True,
                 )
             )
     return lines
@@ -462,7 +515,7 @@ def _fit_validation_lines(
         "## Self-renormalization Factor Validation",
         "",
         "The reusable factor is considered available when the reference fit and short-distance matching complete "
-        "and a sample-bearing $Z_R(z,a)$ output is published.",
+        "and a sample-bearing factor or single-spacing mass-parameter output is published.",
         "",
         "| job | reference fit | short-distance matching | samples | coverage |",
         "|---|---|---|---:|---|",
@@ -489,30 +542,122 @@ def _fit_validation_lines(
 
 
 def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_directory: Path) -> Path:
+    wilson_records = tuple(record for record in records if record.params.get("strategy") == "wilson_loop")
+    zo_records = tuple(record for record in records if record.params.get("strategy") == "tmd_zo")
+    if wilson_records or zo_records:
+        standard = tuple(
+            record for record in records if record.params.get("strategy") not in {"wilson_loop", "tmd_zo"}
+        )
+        lines = (
+            write_stage_report(records=standard, artifact_directory=artifact_directory).read_text(
+                encoding="utf-8"
+            ).splitlines()
+            if standard else ["# Renormalization Stage Report", ""]
+        )
+        if wilson_records:
+            lines += ["", "## Wilson-loop prescription", "",
+                      "Fit c exp(-E l) (1 + c1 exp(-delta_E l)) to the raw configuration mean using",
+                      "leave-one-out jackknife diagonal errors. Only the fitted central value is applied:",
+                      "h_R(z,b) = mean_channels(h(z,b)) / [ZO sqrt(W(|z|+2L,b))].",
+                      "The gtg5/gzg5 and direction channels are averaged after their independent fits.",
+                      "Wilson/ZO uncertainty is fixed by policy; z=0 is not normalized to unity.", ""]
+            for record in wilson_records:
+                diag = record.summary["diagnostics"]
+                lines += [f"### `{record.job_id}` ({record.params['type']})", "",
+                          f"Samples: {record.output.n_sample}; factor policy: fixed central value.", ""]
+                if record.params["type"] == "fit":
+                    lines += [
+                        f"Mean fit Q: {format_value(diag['Q'])}; configurations: {diag['configuration_count']}.",
+                        "",
+                    ]
+                else:
+                    stem = f"wilson_{record.job_id}"
+                    render_result(record.output, directory=artifact_directory, stem=stem, formats=("svg",),
+                                  sample_error_mode="variance")
+                    lines += [f"![Renormalized matrix element]({stem}.svg)", ""]
+                for filename in record.summary["artifacts"]:
+                    link = (record.artifact_directory / filename).relative_to(artifact_directory).as_posix()
+                    lines.append(f"- [{filename}]({link})")
+        if zo_records:
+            lines.extend(["", "## Residual TMD Z_O", "",
+                          "Wilson-loop-subtracted matrix elements are divided by a short-distance MSbar factor. "
+                          "Extraction averages authored coordinate points equally within each replica. "
+                          "The window is user-selected; completion does not certify a plateau.", ""])
+            for record in zo_records:
+                diagnostics = record.summary.get("diagnostics", {})
+                lines.extend([f"### `{record.job_id}`", ""])
+                if record.params["type"] == "fit":
+                    lines.extend(["| initial-scale factor | Z_O | statistical error |", "|---|---:|---:|"])
+                    for scale, value, error in zip(
+                        diagnostics["scale_factors"], diagnostics["Z_O"], diagnostics["statistical_errors"]
+                    ):
+                        lines.append(f"| {scale:g} | {value:.8g} | {error:.5g} |")
+                    lines.extend(["", f"Separate scale envelope: {diagnostics['scale_envelope']:.5g}.",
+                                  f"Reference points (z,b) in fm: {diagnostics['points_fm']}.",
+                                  f"Window diagnostic: {diagnostics['window_diagnostic']}.",
+                                  f"Perturbative settings: {diagnostics['settings']}."])
+                else:
+                    lines.append(
+                        f"Applied the stored factor at mu={diagnostics['mu']} GeV, "
+                        f"scale variant={diagnostics['scale_factor']}."
+                    )
+                lines.extend(["", *_artifact_summary(record, artifact_directory)])
+        return write_report(artifact_directory, lines)
     formal_figures = _render_formal_figures(records, artifact_directory)
     apply_records = tuple(_apply_records(records))
     overview_lines = (
         stage_overlay_lines(
             apply_records, artifact_directory, coordinate="z", stem="renormalization_overview",
-            ylabel=RENORMALIZED_MATRIX_ELEMENT_LABELS, xlabel=Z_FM_LABEL,
-            series_label=_combined_series_label,
+            ylabel=RENORMALIZED_MATRIX_ELEMENT_LABELS,
+            xlabel=Z_FM_LABEL, series_label=_combined_series_label,
+            legend_below=bool(apply_records) and all(
+                str(output_attrs(record).get("target_observable", "")).lower() == "gpd"
+                for record in apply_records
+            ),
+            separate_zero_transfer=True,
         )
         if apply_records else ["No compatible one-dimensional outputs were available for a stage overview."]
     )
     grouped_lines = _grouped_overlay_lines(records, artifact_directory)
+    all_gpd = bool(records) and all(
+        str(output_attrs(record).get("target_observable", "")).lower() == "gpd"
+        for record in records
+    )
     lines = [
         "# Renormalization Stage Report", "",
         "This stage converts bare coordinate-space matrix elements into physical renormalized matrix elements "
         "while preserving the full resample ensemble.", "",
         "## Method and Workflow", "", *_method_text(records),
         "## Job Summary", "",
-        "| job | operation | prescription | physical result | coverage | samples |",
-        "|---|---|---|---|---|---:|",
+        *(
+            [
+                "| job | $Q^2$ [GeV$^2$] | $\\xi$ | operation | prescription | physical result | coverage | samples |",
+                "|---|---:|---:|---|---|---|---|---:|",
+            ]
+            if all_gpd
+            else [
+                "| job | operation | prescription | physical result | coverage | samples |",
+                "|---|---|---|---|---|---:|",
+            ]
+        ),
     ]
     for record in records:
+        attrs = output_attrs(record)
         diagnostics = record.summary.get("diagnostics", {})
+        is_gpd = str(attrs.get("target_observable", "")).lower() == "gpd"
+        q2_value = -float(attrs["t_gev2"]) if is_gpd and attrs.get("t_gev2") is not None else None
+        q2 = format_value(0.0 if q2_value == 0.0 else q2_value) if q2_value is not None else "n/a"
+        xi = (
+            "undefined"
+            if is_gpd and attrs.get("momentum_gev") == 0.0
+            else format_value(attrs.get("xi")) if is_gpd else "n/a"
+        )
         lines.append(
-            f"| `{record.job_id}` | {_operation_label(record)} | {_prescription_label(record)} | "
+            f"| `{record.job_id}` | {q2} | {xi} | {_operation_label(record)} | {_prescription_label(record)} | "
+            f"{_physical_result_label(record)} | {_coverage_text(record, diagnostics)} | "
+            f"{format_value(_sample_count(record, diagnostics))} |"
+            if all_gpd
+            else f"| `{record.job_id}` | {_operation_label(record)} | {_prescription_label(record)} | "
             f"{_physical_result_label(record)} | {_coverage_text(record, diagnostics)} | "
             f"{format_value(_sample_count(record, diagnostics))} |"
         )
@@ -524,6 +669,58 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
         diagnostics = record.summary.get("diagnostics", {})
         output_grid = describe_grid(record.output.coords.get("z", record.output.coords.get("a", [])), symbol="z")
         lines.extend(["", f"## `{record.job_id}`", "", "### Result", ""])
+        attrs = output_attrs(record)
+        is_gpd = str(attrs.get("target_observable", "")).lower() == "gpd"
+        if is_gpd:
+            q2_value = -float(attrs["t_gev2"]) if attrs.get("t_gev2") is not None else None
+            q2_text = format_value(0.0 if q2_value == 0.0 else q2_value) if q2_value is not None else "n/a"
+            xi_text = "undefined" if attrs.get("momentum_gev") == 0.0 else format_value(attrs.get("xi"))
+            lines.extend([
+                "| kinematics / provenance | value |", "|---|---|",
+                f"| $Q^2=-t$ [GeV$^2$] | {q2_text} |",
+                f"| $\\xi$ | {xi_text} |",
+                f"| lattice spacing $a$ [fm] | {format_value(record.output.ensemble.a_s)} |",
+                f"| channel dimensions | "
+                f"{', '.join(dim for dim in record.output.dims if dim != 'z') or 'single channel'} |",
+                "",
+            ])
+        if params["type"] == "apply" and params.get("scheme") == "ri_mom":
+            lines.extend([
+                "| RI'/MOM apply settings | value |", "|---|---|",
+                f"| projector | `{params.get('projector', 'n/a')}` |",
+                f"| $a\\mu_R$ | {format_value(params.get('mu_r_lattice'))} |",
+                f"| $ap_z^R$ | {format_value(params.get('pz_r_lattice'))} |",
+                f"| $z_{'{'}\\max{'}'}$ [lattice units] | {format_value(params.get('zmax_lattice'))} |",
+                f"| conjugate bare input | {format_value(params.get('conjugate', True))} |",
+                f"| origin normalization | {format_value(params.get('normalization', False))} |",
+                "| Z uncertainty propagated | no; the supplied external table is treated as fixed |",
+                "",
+            ])
+        if params.get("strategy") == "single_spacing_self_renormalization" and params["type"] == "fit":
+            lines.extend(["| parameter | mean | statistical uncertainty |", "|---|---:|---:|"])
+            for name, estimate in diagnostics.get("masses", {}).items():
+                lines.append(f"| {name} | {format_value(estimate['mean'])} | {format_value(estimate['sdev'])} |")
+            lines.extend(
+                [
+                    "",
+                    f"Long-distance window (fm): {diagnostics.get('long_distance_window_fm')}.",
+                    f"Selected OPE points (fm): {diagnostics.get('short_distance_points_fm')}.",
+                    "Scan points are correlated diagnostics, not independent determinations.",
+                ]
+            )
+            if diagnostics.get("scan"):
+                lines.extend(
+                    ["", "| center (fm) | m0 (GeV) | error | total mass (GeV) | error |", "|---:|---:|---:|---:|---:|"]
+                )
+                for point in diagnostics["scan"]:
+                    lines.append(
+                        "| "
+                        + " | ".join(
+                            format_value(point[key])
+                            for key in ("center_fm", "m0_gev", "m0_sdev_gev", "total_mass_gev", "total_mass_sdev_gev")
+                        )
+                        + " |"
+                    )
         if params["type"] == "fit":
             quality = diagnostics.get("fit_quality", {})
             reference_quality = _quality_text(quality.get("reference")) if isinstance(quality, dict) else "not recorded"

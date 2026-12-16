@@ -3,6 +3,7 @@
 import json
 from types import SimpleNamespace
 
+from lamet_agent.agent import _review_summary
 from lamet_agent.stages.review._inspect_results import _fit_quality_aggregate, run
 
 
@@ -94,3 +95,47 @@ def test_absent_fit_errors_are_not_reported_as_zero_and_missing_q_keeps_failures
     assert result["jobs_without_center_fit_Q"] == 2
     assert result["n_failed_samples"] == 3
     assert result["sample_failure_job_ids"] == ["failed"]
+
+
+def test_correlator_review_preserves_candidate_quality_and_sample_failures():
+    summary = {
+        "stage_id": "correlator_analysis",
+        "job_id": "ca",
+        "result": "gpd_h_e",
+        "decisions": {"candidate_id": "selected"},
+        "diagnostics": {
+            "Q": 0.12,
+            "candidates": [
+                {"candidate_id": "selected", "Q": 0.12, "min_Q": 0.0768, "quality_passed": False},
+                {"candidate_id": "other", "min_Q": 0.02, "quality_passed": False},
+            ],
+            "sample_fit_quality": {"n_successful": 17, "n_failed": 3},
+        },
+    }
+    context = SimpleNamespace(
+        stage_id="correlator_analysis", job_id="ca", params={"q_min": 0.1}, output=None,
+    )
+
+    reviewed = _review_summary(context, summary)
+    quality = reviewed["fit_quality"]
+    assert quality["candidate_q_min"] == 0.1
+    assert quality["candidate_min_Q"] == 0.0768
+    assert quality["candidate_quality_passed"] is False
+    assert quality["candidates"] == [
+        {"candidate_id": "selected", "min_Q": 0.0768, "quality_passed": False},
+        {"candidate_id": "other", "min_Q": 0.02, "quality_passed": False},
+    ]
+    assert quality["n_failed_samples"] == 3
+
+    aggregate = _fit_quality_aggregate(["ca"], {"ca": reviewed})
+    assert aggregate["minimum_Q"] == 0.12
+    assert aggregate["Q_below_0_05"] == 0
+    assert aggregate["poor_Q_job_count"] == 0
+    assert aggregate["candidate_count"] == 2
+    assert aggregate["candidate_quality_failed_count"] == 2
+    assert aggregate["selected_candidate_quality_failed_job_count"] == 1
+    assert aggregate["candidate_quality_failure_candidates"] == [
+        {"job_id": "ca", "candidate_id": "selected", "min_Q": 0.0768, "q_min": 0.1},
+        {"job_id": "ca", "candidate_id": "other", "min_Q": 0.02, "q_min": 0.1},
+    ]
+    assert aggregate["n_failed_samples"] == 3

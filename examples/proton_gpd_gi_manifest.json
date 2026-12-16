@@ -1,0 +1,702 @@
+{
+  "metadata": {
+    "run_id": "proton_gpd_gi",
+    "root_directory": "..",
+    "artifacts_directory": "runs/proton_gpd_gi/artifacts",
+    "target_observable": "gpd",
+    "parton": "quark",
+    "workers": 6,
+    "random_seed": 2026,
+    "resample_mode": "bootstrap",
+    "samples": 100,
+    "bin_size": 1,
+    "sample_error_mode": "variance",
+    "parameter_recommendation_retries": 0
+  },
+  "stages": {
+    "correlator_analysis": {
+      "jobs": [
+        {
+          "id": "q200_bare",
+          "analysis_method": "lsqfit",
+          "fitting_form": "NonBreit",
+          "fit_scope": ["2pt+3pt_over_2pt"],
+          "nstate": {"2pt": [1], "3pt_over_2pt": [1]},
+          "component": "both",
+          "model_average": false,
+          "q_min": 0.05,
+          "svdcut": 1e-8,
+          "posterior_prior_error_scale": 3.0,
+          "pt2_windows": [{"tmin": 3, "tmax": 10}],
+          "pt3_windows": [{"tsep_ls": [10], "tau_cut": 3}],
+          "tune_z_values": [2, 4, 8],
+          "decompose_gpd": {
+            "nucleon_mass_lattice": 0.5,
+            "flavors": ["u-d"],
+            "i_phase_correction": true,
+            "amplitude_phase": false,
+            "he_definition": "lorentz_invariant"
+          },
+          "inputs": {
+            "correlators": [
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case1_2pt_Pi=+2_+0_+3"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case1_Pi=+2_+0_+3_g0_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case1_Pi=+2_+0_+3_g0_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case1_Pi=+2_+0_+3_g0_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case1_Pi=+2_+0_+3_g0_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case1_Pi=+2_+0_+3_g1_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case1_Pi=+2_+0_+3_g1_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case1_Pi=+2_+0_+3_g1_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case1_Pi=+2_+0_+3_g1_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case1_Pi=+2_+0_+3_g2_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case1_Pi=+2_+0_+3_g2_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case1_Pi=+2_+0_+3_g2_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case1_Pi=+2_+0_+3_g2_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case1_Pi=+2_+0_+3_g3_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case1_Pi=+2_+0_+3_g3_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case1_Pi=+2_+0_+3_g3_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case1_Pi=+2_+0_+3_g3_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case1_sink_2pt_cfg269_86764912"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case2_2pt_Pi=-2_+0_+3"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case2_Pi=-2_+0_+3_g0_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case2_Pi=-2_+0_+3_g0_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case2_Pi=-2_+0_+3_g0_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case2_Pi=-2_+0_+3_g0_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case2_Pi=-2_+0_+3_g1_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case2_Pi=-2_+0_+3_g1_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case2_Pi=-2_+0_+3_g1_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case2_Pi=-2_+0_+3_g1_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case2_Pi=-2_+0_+3_g2_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case2_Pi=-2_+0_+3_g2_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case2_Pi=-2_+0_+3_g2_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case2_Pi=-2_+0_+3_g2_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case2_Pi=-2_+0_+3_g3_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case2_Pi=-2_+0_+3_g3_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case2_Pi=-2_+0_+3_g3_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case2_Pi=-2_+0_+3_g3_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case2_sink_2pt_cfg269_86764912"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case3_2pt_Pi=+0_+2_+3"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case3_Pi=+0_+2_+3_g0_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case3_Pi=+0_+2_+3_g0_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case3_Pi=+0_+2_+3_g0_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case3_Pi=+0_+2_+3_g0_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case3_Pi=+0_+2_+3_g1_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case3_Pi=+0_+2_+3_g1_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case3_Pi=+0_+2_+3_g1_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case3_Pi=+0_+2_+3_g1_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case3_Pi=+0_+2_+3_g2_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case3_Pi=+0_+2_+3_g2_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case3_Pi=+0_+2_+3_g2_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case3_Pi=+0_+2_+3_g2_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case3_Pi=+0_+2_+3_g3_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case3_Pi=+0_+2_+3_g3_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case3_Pi=+0_+2_+3_g3_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case3_Pi=+0_+2_+3_g3_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case3_sink_2pt_cfg269_86764912"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case4_2pt_Pi=+0_-2_+3"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case4_Pi=+0_-2_+3_g0_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case4_Pi=+0_-2_+3_g0_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case4_Pi=+0_-2_+3_g0_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case4_Pi=+0_-2_+3_g0_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case4_Pi=+0_-2_+3_g1_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case4_Pi=+0_-2_+3_g1_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case4_Pi=+0_-2_+3_g1_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case4_Pi=+0_-2_+3_g1_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case4_Pi=+0_-2_+3_g2_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case4_Pi=+0_-2_+3_g2_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case4_Pi=+0_-2_+3_g2_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case4_Pi=+0_-2_+3_g2_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case4_Pi=+0_-2_+3_g3_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case4_Pi=+0_-2_+3_g3_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case4_Pi=+0_-2_+3_g3_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case4_Pi=+0_-2_+3_g3_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case4_sink_2pt_cfg269_86764912"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case5_2pt_Pi=+2_+0_-3"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case5_Pi=+2_+0_-3_g0_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case5_Pi=+2_+0_-3_g0_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case5_Pi=+2_+0_-3_g0_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case5_Pi=+2_+0_-3_g0_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case5_Pi=+2_+0_-3_g1_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case5_Pi=+2_+0_-3_g1_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case5_Pi=+2_+0_-3_g1_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case5_Pi=+2_+0_-3_g1_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case5_Pi=+2_+0_-3_g2_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case5_Pi=+2_+0_-3_g2_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case5_Pi=+2_+0_-3_g2_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case5_Pi=+2_+0_-3_g2_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case5_Pi=+2_+0_-3_g3_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case5_Pi=+2_+0_-3_g3_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case5_Pi=+2_+0_-3_g3_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case5_Pi=+2_+0_-3_g3_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case5_sink_2pt_cfg269_86764912"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case6_2pt_Pi=-2_+0_-3"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case6_Pi=-2_+0_-3_g0_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case6_Pi=-2_+0_-3_g0_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case6_Pi=-2_+0_-3_g0_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case6_Pi=-2_+0_-3_g0_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case6_Pi=-2_+0_-3_g1_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case6_Pi=-2_+0_-3_g1_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case6_Pi=-2_+0_-3_g1_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case6_Pi=-2_+0_-3_g1_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case6_Pi=-2_+0_-3_g2_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case6_Pi=-2_+0_-3_g2_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case6_Pi=-2_+0_-3_g2_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case6_Pi=-2_+0_-3_g2_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case6_Pi=-2_+0_-3_g3_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case6_Pi=-2_+0_-3_g3_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case6_Pi=-2_+0_-3_g3_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case6_Pi=-2_+0_-3_g3_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case6_sink_2pt_cfg269_86764912"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case7_2pt_Pi=+0_+2_-3"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case7_Pi=+0_+2_-3_g0_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case7_Pi=+0_+2_-3_g0_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case7_Pi=+0_+2_-3_g0_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case7_Pi=+0_+2_-3_g0_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case7_Pi=+0_+2_-3_g1_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case7_Pi=+0_+2_-3_g1_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case7_Pi=+0_+2_-3_g1_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case7_Pi=+0_+2_-3_g1_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case7_Pi=+0_+2_-3_g2_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case7_Pi=+0_+2_-3_g2_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case7_Pi=+0_+2_-3_g2_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case7_Pi=+0_+2_-3_g2_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case7_Pi=+0_+2_-3_g3_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case7_Pi=+0_+2_-3_g3_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case7_Pi=+0_+2_-3_g3_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case7_Pi=+0_+2_-3_g3_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case7_sink_2pt_cfg269_86764912"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case8_2pt_Pi=+0_-2_-3"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case8_Pi=+0_-2_-3_g0_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case8_Pi=+0_-2_-3_g0_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case8_Pi=+0_-2_-3_g0_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case8_Pi=+0_-2_-3_g0_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case8_Pi=+0_-2_-3_g1_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case8_Pi=+0_-2_-3_g1_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case8_Pi=+0_-2_-3_g1_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case8_Pi=+0_-2_-3_g1_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case8_Pi=+0_-2_-3_g2_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case8_Pi=+0_-2_-3_g2_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case8_Pi=+0_-2_-3_g2_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case8_Pi=+0_-2_-3_g2_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case8_Pi=+0_-2_-3_g3_d_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case8_Pi=+0_-2_-3_g3_d_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case8_Pi=+0_-2_-3_g3_u_plus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case8_Pi=+0_-2_-3_g3_u_minus_g0_0"
+              },
+              {
+                "json": "examples/proton_gpd_gi_correlators.json",
+                "id": "case8_sink_2pt_cfg269_86764912"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "renormalization": {
+      "jobs": [
+        {
+          "id": "q200_ri",
+          "strategy": "external_denominator",
+          "type": "apply",
+          "scheme": "ri_mom",
+          "projector": "pslash",
+          "mu_r_lattice": 1.95145938007,
+          "pz_r_lattice": 1.0471975512,
+          "zmax_lattice": 18,
+          "normalization": false,
+          "conjugate": true,
+          "inputs": {
+            "target": "q200_bare",
+            "z_factor": {
+              "file": "data_proton_gpd_gi/correlators/renormalization/cA211b.30.32_stout5_g0_Z_scale5444_RI_pslash_quadratic_fit_sub0_csw1.dat"
+            }
+          }
+        }
+      ]
+    },
+    "fourier_transform": {
+      "jobs": [
+        {
+          "id": "q200_bg",
+          "method": "backus_gilbert",
+          "zmax": 9,
+          "xc_bg": 1.505,
+          "rho": 0.001,
+          "input_imag_sign": 1,
+          "quasi_y_ls": {
+            "start": -1.5,
+            "stop": 1.5,
+            "num": 300
+          },
+          "inputs": {
+            "input": "q200_ri"
+          }
+        }
+      ]
+    },
+    "matching": {
+      "jobs": [
+        {
+          "id": "q200_match",
+          "expected_input_scheme": "ri_mom",
+          "mu": 2.0,
+          "order": "nlo",
+          "resummation": "",
+          "lc_x_ls": {
+            "start": -1.5,
+            "stop": 1.5
+          },
+          "kernel_parameters": {
+            "alpha_s": 0.4044,
+            "inversion": "first_order"
+          },
+          "inputs": {
+            "quasi": "q200_bg"
+          }
+        }
+      ]
+    },
+    "review": {
+      "jobs": [
+        {
+          "id": "q200_review",
+          "catalog": "builtin",
+          "max_papers": 4,
+          "report_language": "en",
+          "checks": ["identity", "units", "kinematics", "schemes", "grids", "resampling"],
+          "inputs": {
+            "results": ["q200_bare", "q200_ri", "q200_bg", "q200_match"]
+          }
+        }
+      ]
+    }
+  }
+}

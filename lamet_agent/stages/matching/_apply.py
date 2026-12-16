@@ -3,37 +3,24 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import gvar
 import numpy as np
 
 from lamet_agent.agent import ToolContext
 from lamet_agent.data import EnsembleData
-from lamet_agent.stages._reporting import grid_segments
+from lamet_agent.stages._reporting import grid_segments, kinematic_series_label
 from lamet_agent.plotting import (
     configure_plot,
     errorband,
+    errorline,
     hline,
     save_figure,
     series_color,
     start_plot,
 )
 from lamet_agent.stages.matching.physics import apply_matrix, is_even_about_zero, select_output_component
-
-
-def _one(value):
-    if isinstance(value, list):
-        if len(value) != 1:
-            raise ValueError("matching accepts one quasi source")
-        return value[0]
-    return value
-
-
-def _nonnegative_x(values: EnsembleData, x_values: list[float]) -> tuple[EnsembleData, list[float]]:
-    selected = [value for value in x_values if float(value) >= -1e-12]
-    if not selected:
-        raise RuntimeError("matching plot has no nonnegative x coordinates")
-    return values.at("x", selected), selected
 
 
 def run(context: ToolContext) -> dict[str, object]:
@@ -62,15 +49,22 @@ def run(context: ToolContext) -> dict[str, object]:
         "momentum_gev": float(momentum),
         "scale_gev": float(context.params["mu"]),
     }
-    scheme = str(data.attrs["renormalization_scheme"]).strip().lower()
-    if scheme == "hybrid":
-        kernel_arguments["zs_fm"] = float(data.attrs["zs_fm"])
-    kernel_arguments.update(kernel_parameters)
+    scheme = context.state.get("kernel_inspection", {}).get("scheme")
+    if scheme is None:
+        scheme = str(data.attrs["renormalization_scheme"]).strip().lower()
+    parameter_values = context.state.get("kernel_parameter_values")
+    if parameter_values is None:
+        parameter_values = kernel_parameters
+        if scheme == "hybrid":
+            parameter_values = {"zs_fm": float(data.attrs["zs_fm"]), **parameter_values}
+    kernel_arguments.update(parameter_values)
     matrix = kernel(**kernel_arguments)
     matrix = np.asarray(matrix)
     if matrix.shape != (len(x_out), len(x_in)) or not np.all(np.isfinite(matrix)):
         raise ValueError("kernel returned an invalid matching matrix shape or value")
     result = apply_matrix(data, matrix, x_out)
+    if not np.isfinite(result.values).all():
+        raise ValueError("nonfinite matched samples")
     attrs = dict(result.attrs)
     for legacy_key in ("component", "matching_component", "resummation_part"):
         attrs.pop(legacy_key, None)
@@ -80,10 +74,33 @@ def run(context: ToolContext) -> dict[str, object]:
             "order": context.params.get("order", "nlo"),
             "resummation": context.params.get("resummation", ""),
             "mu": float(context.params["mu"]),
+            "coord_unit": "dimensionless",
             "kernel_parameters": json.dumps(context.params["kernel_parameters"], sort_keys=True),
-            "units": '{"values":"dimensionless","x":"dimensionless"}',
+            "units": json.dumps(
+                {
+                    **{
+                        key: value
+                        for key, value in json.loads(attrs.get("units", "{}")).items()
+                        if key in {"values", *result.dims}
+                    },
+                    "values": "dimensionless",
+                    "x": "dimensionless",
+                }
+            ),
         }
     )
+    if scheme == "ri_mom":
+        attrs.update(
+            {
+                "input_renormalization_scheme": "ri_mom",
+                "output_renormalization_scheme": "msbar",
+                "renormalization_scheme": "msbar",
+                "ri_mom_projector": "pslash",
+                "ri_mom_xi": 0.0,
+                "target_scale_gev": float(context.params["mu"]),
+                "lattice_spacing_fm": float(kernel_arguments["lattice_spacing_fm"]),
+            }
+        )
     result = EnsembleData(
         result.ensemble,
         result.resample,
@@ -93,6 +110,7 @@ def run(context: ToolContext) -> dict[str, object]:
         attrs=attrs,
         name=result.name,
     )
+    result.array = result.array.assign_coords(resample=data.array.coords["resample"])
     context.state["matching_result"] = {"data": result, "matrix": matrix, "x_in": x_in, "x_out": x_out}
     result.to_netcdf(context.artifact_directory / "output.nc")
     diagnostics = {
@@ -110,53 +128,18 @@ def run(context: ToolContext) -> dict[str, object]:
     (context.artifact_directory / "diagnostics" / "matching.json").write_text(
         json.dumps(diagnostics, indent=2), encoding="utf-8"
     )
-    start_plot()
-    hline(0.0, color="black")
-    plot_min = np.inf
-    plot_max = -np.inf
-    plotted_x: list[float] = []
-    sample_error_mode = str(context.manifest["metadata"]["sample_error_mode"])
-    quasi_label = rf"quasi, $P_z={round(float(momentum), 2):g}\,\mathrm{{GeV}}$"
-    base_series = (
-        (data, x_in, quasi_label),
-        (result, x_out, "light-cone"),
+    write_result_plot(
+        data,
+        result,
+        context.artifact_directory / "plots",
+        sample_error_mode=str(context.manifest["metadata"]["sample_error_mode"]),
+        job_id=context.job_id,
+        x_limits=(
+            (float(lc_x_ls["start"]), float(lc_x_ls["stop"]))
+            if isinstance(lc_x_ls, dict)
+            else (float(min(x_out)), float(max(x_out)))
+        ),
     )
-    if is_even_about_zero(data):
-        base_series = tuple(
-            (*_nonnegative_x(values, list(x_values)), label) for values, x_values, label in base_series
-        )
-    series = []
-    for base_index, (values, x_values, label) in enumerate(base_series):
-        selected = select_output_component(values)
-        if selected.attrs["output_component"] == "both" and np.iscomplexobj(selected.values):
-            series.extend(
-                (
-                    (selected.real, x_values, f"{label}, Re", series_color(2 * base_index)),
-                    (selected.imag, x_values, f"{label}, Im", series_color(2 * base_index + 1)),
-                )
-            )
-        else:
-            series.append((selected, x_values, label, series_color(base_index)))
-    for values, x_values, label, color in series:
-        average = values.average(sample_error_mode)
-        center = np.asarray(gvar.mean(average), dtype=float)
-        error = np.asarray(gvar.sdev(average), dtype=float)
-        plot_min = min(plot_min, float(np.min(center - error)))
-        plot_max = max(plot_max, float(np.max(center + error)))
-        plotted_x.extend(float(value) for value in np.asarray(x_values, dtype=float))
-        for segment_index, indices in enumerate(grid_segments(x_values)):
-            errorband(np.asarray(x_values)[indices], average[indices], color=color,
-                      label=label if segment_index == 0 else None)
-    configure_plot(
-        xlabel=r"$x$",
-        ylabel="distribution",
-        xlim=(float(np.min(plotted_x)) - 0.01, float(np.max(plotted_x)) + 0.01),
-        ylim=(plot_min - 0.2, plot_max + 1.0),
-        legend=True,
-    )
-    plot_pdf = context.artifact_directory / "plots" / "result.pdf"
-    plot_svg = context.artifact_directory / "plots" / "result.svg"
-    save_figure(plot_pdf, plot_svg)
     summary = {
         "stage_id": context.stage_id,
         "job_id": context.job_id,
@@ -178,3 +161,95 @@ def run(context: ToolContext) -> dict[str, object]:
         "state_keys": [],
         "artifacts": summary["artifacts"],
     }
+
+
+def write_result_plot(
+    quasi: EnsembleData,
+    matched: EnsembleData,
+    plot_directory: Path,
+    *,
+    sample_error_mode: str,
+    job_id: str,
+    x_limits: tuple[float, float],
+) -> None:
+    """Plot the quasi input and matched result, with a compact legend for multichannel data."""
+    plot_min = np.inf
+    plot_max = -np.inf
+    kinematic_label = kinematic_series_label(
+        quasi.attrs,
+        spacing_fm=getattr(quasi.ensemble, "a_s", None),
+        fallback=job_id,
+    )
+    is_gpd = str(quasi.attrs.get("target_observable", matched.attrs.get("target_observable", ""))).lower() == "gpd"
+    compact_labels = len(quasi.dims) > 1 or is_gpd
+    quasi_label = "Quasi" if compact_labels else f"quasi, {kinematic_label}"
+    matched_label = "Light-cone" if compact_labels else f"light-cone, {kinematic_label}"
+    plot_x_min, plot_x_max = x_limits
+    matched_x = list(matched.coords["x"])
+    if plot_x_min < 0.0 <= matched_x[-1] and not compact_labels and is_even_about_zero(quasi):
+        matched_x = [value for value in matched_x if value >= 0.0]
+        matched = matched.at("x", matched_x)
+        plot_x_min = 0.0
+    quasi_plot_x = [
+        value for value in quasi.coords["x"] if plot_x_min - 1e-12 <= float(value) <= plot_x_max + 1e-12
+    ]
+    base_series = []
+    if quasi_plot_x:
+        base_series.append((quasi.at("x", quasi_plot_x), quasi_plot_x, quasi_label))
+    base_series.append((matched, matched_x, matched_label))
+    series = []
+    start_plot()
+    hline(0.0, color="black")
+    for values, x_values, label in base_series:
+        selected = select_output_component(values)
+        if selected.attrs["output_component"] == "both" and np.iscomplexobj(selected.values):
+            series.extend(
+                (
+                    (selected.real, x_values, f"{label}, Re"),
+                    (selected.imag, x_values, f"{label}, Im"),
+                )
+            )
+        else:
+            series.append((selected, x_values, label))
+    plot_series_index = 0
+    for values, x_values, label in series:
+        average = values.average(sample_error_mode)
+        x_axis = values.dims.index("x")
+        average = np.moveaxis(np.asarray(average, dtype=object), x_axis, -1)
+        if average.ndim == 1:
+            components = [((), average)]
+        else:
+            components = [(index, average[index]) for index in np.ndindex(average.shape[:-1])]
+        non_x_dims = [dim for dim in values.dims if dim != "x"]
+        for index, component in components:
+            suffix = ", ".join(
+                f"{dim}={values.coords[dim][coordinate_index]}" for dim, coordinate_index in zip(non_x_dims, index)
+            )
+            component_label = f"{label}, {suffix}" if suffix else label
+            color = series_color(plot_series_index)
+            plot_series_index += 1
+            center = np.asarray(gvar.mean(component), dtype=float)
+            error = np.asarray(gvar.sdev(component), dtype=float)
+            plot_min = min(plot_min, float(np.min(center - error)))
+            plot_max = max(plot_max, float(np.max(center + error)))
+            for segment_index, indices in enumerate(grid_segments(x_values)):
+                draw = errorline if len(indices) == 1 else errorband
+                draw(
+                    np.asarray(x_values)[indices],
+                    component[indices],
+                    color=color,
+                    label=component_label if segment_index == 0 else None,
+                )
+    if plot_x_min == plot_x_max:
+        plot_x_min -= 0.01
+        plot_x_max += 0.01
+    configure_plot(
+        xlabel=r"$x$",
+        ylabel="GPD distribution" if is_gpd else "distribution",
+        xlim=(plot_x_min, plot_x_max),
+        ylim=(plot_min - 0.2, plot_max + 1.0),
+        legend=True,
+        legend_below=compact_labels,
+        title=kinematic_label if compact_labels else None,
+    )
+    save_figure(plot_directory / "result.pdf", plot_directory / "result.svg")

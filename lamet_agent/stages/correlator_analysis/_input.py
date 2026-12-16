@@ -2,7 +2,13 @@
 
 A dataset path may contain coordinate placeholders such as ``{tsep}`` and
 ``{z}``.  ``dataset_dims`` states the leaf-array axis order explicitly; the
-loader never guesses axes from shapes.
+loader never guesses axes from shapes. For ``lsqfit`` with ``decompose_gpd``,
+raw three-point records use dimensions ``configuration,tau,z,packed_component``
+with ``packed_component=[0,1,2,3,4,5,6,7]`` and selectors ``gpd_case``,
+``projector``, ``gamma``, and ``stout``. Standard two-point records have equal
+source and sink momenta. All selected records share one ``resample_group``;
+optional real ``configuration_ids`` identify and align raw configuration rows.
+``configuration_ids_from`` can point to an ordered JSON list in local metadata.
 """
 
 from __future__ import annotations
@@ -18,6 +24,174 @@ import numpy as np
 
 from lamet_agent.data import EnsembleData, EnsembleInfo
 from lamet_agent.manifest import _read_config
+
+
+def _c32p23_input_transform(values, record, ensemble):
+    """Project the local denominator or rotate a GI numerator into the midpoint convention."""
+    selectors = record["selectors"]
+    transform = selectors["input_transform"]
+    if ensemble.id != "C32P23" or selectors.get("gfix") != "GI":
+        raise ValueError("C32P23 input transforms require C32P23 GI correlators")
+    if transform == "c32p23_local_real":
+        if record["correlator_type"] != "two_point" or record["dims"] != ["bootstrap", "t"] or selectors["bT"] != 0:
+            raise ValueError("the C32P23 real denominator requires a local two-point function")
+        denominator = values.real
+        if not np.isfinite(denominator).all() or np.any(denominator == 0):
+            raise ValueError("nonfinite or zero C32P23 local denominator")
+        return denominator
+    if transform != "c32p23_midpoint":
+        raise ValueError(f"unknown input_transform: {transform!r}")
+    if record["correlator_type"] != "qda" or record["dims"] != ["bootstrap", "t", "z"]:
+        raise ValueError("the midpoint phase requires a bootstrap, t, z C32P23 numerator")
+    if selectors.get("phase_convention") != "midpoint" or selectors["zdir"] not in (0, 1):
+        raise ValueError("the midpoint phase requires the signed lattice direction zdir=0 or 1")
+    pz = record["source_momentum"][2]
+    if selectors["p1"] - selectors["p2"] != pz:
+        raise ValueError("C32P23 midpoint rotation requires p1 - p2 = Pz")
+    z = np.asarray(record["coords"]["z"])
+    theta = 2 * np.pi * (selectors["p1"] - pz / 2) * z / ensemble.L_s * (-1) ** selectors["zdir"]
+    if not np.isfinite(values).all():
+        raise ValueError("nonfinite C32P23 numerator")
+    return values * np.exp(1j * theta)[None, None, :]
+
+
+def _read_correlator_values(handle, record, configuration_count, sample_dim):
+    dataset_dims = record["dataset_dims"]
+    placeholders = re.findall(r"{([A-Za-z][A-Za-z0-9_]*)}", record["dataset"])
+    if len(placeholders) != len(set(placeholders)) or any(
+        dim not in record["dims"] or dim not in record["coords"] or dim in dataset_dims for dim in placeholders
+    ):
+        raise ValueError("dataset placeholders must be unique coordinate dimensions outside dataset_dims")
+    remaining_dims = [dim for dim in record["dims"] if dim not in placeholders]
+    if set(remaining_dims) != set(dataset_dims):
+        raise ValueError("dataset_dims plus dataset placeholders must cover dims exactly")
+    shape = [configuration_count if dim == sample_dim else len(record["coords"].get(dim, [])) for dim in record["dims"]]
+    if any(size == 0 for size in shape):
+        raise ValueError("every non-configuration dimension needs nonempty coordinates")
+    values = None
+    coordinate_products = itertools.product(*(record["coords"][dim] for dim in placeholders)) if placeholders else [()]
+    for coordinate_values in coordinate_products:
+        selected = dict(zip(placeholders, coordinate_values))
+        dataset_name = record["dataset"].format(**selected)
+        if dataset_name not in handle:
+            raise ValueError(f"HDF5 dataset does not exist: {dataset_name}")
+        leaf = np.asarray(handle[dataset_name])
+        if leaf.ndim != len(dataset_dims):
+            raise ValueError(f"dataset rank does not match dataset_dims: {dataset_name}")
+        sizes = dict(zip(dataset_dims, leaf.shape))
+        if sizes.get(sample_dim) != configuration_count:
+            raise ValueError(f"configuration count does not match descriptor: {dataset_name}")
+        for dim, size in sizes.items():
+            if (record["selectors"].get("gpd_case") is not None and dim != sample_dim
+                    and size != len(record["coords"][dim])):
+                raise ValueError(f"Q200 coordinate {dim} length does not match {dataset_name}")
+            if dim != sample_dim and size > len(record["coords"][dim]):
+                raise ValueError(f"dataset is longer than declared coordinate {dim}: {dataset_name}")
+        if values is None:
+            values = np.zeros(shape, dtype=leaf.dtype)
+        elif values.dtype != leaf.dtype:
+            raise ValueError("templated HDF5 datasets must share one dtype")
+        target_dims = [dim for dim in record["dims"] if dim not in placeholders]
+        leaf = np.transpose(leaf, [dataset_dims.index(dim) for dim in target_dims])
+        selection = []
+        for dim in record["dims"]:
+            if dim in selected:
+                selection.append(record["coords"][dim].index(selected[dim]))
+            elif dim == sample_dim:
+                selection.append(slice(None))
+            else:
+                selection.append(slice(0, sizes[dim]))
+        values[tuple(selection)] = leaf
+    assert values is not None
+    if not np.issubdtype(values.dtype, np.number):
+        raise ValueError("HDF5 correlator datasets must be real or complex numeric arrays")
+    return values
+
+
+def _c32p23_partition_mean(handle, record, ensemble, count):
+    """Encode the mean of paired, individually normalized midpoint ratios for wf_over_2pt."""
+    selectors = record["selectors"]
+    partitions = selectors.get("momentum_partitions")
+    pz = record["source_momentum"][2]
+    if (
+        not isinstance(partitions, list)
+        or len(partitions) < 2
+        or any(
+            not isinstance(pair, list)
+            or len(pair) != 2
+            or any(type(p) is not int for p in pair)
+            or pair[0] - pair[1] != pz
+            for pair in partitions
+        )
+        or len({tuple(pair) for pair in partitions}) != len(partitions)
+        or "p1" in selectors
+        or "p2" in selectors
+    ):
+        raise ValueError("a partition mean requires distinct [p1,p2] pairs with p1 - p2 = Pz")
+    template = record["dataset"]
+    local_template = selectors.get("partition_local_dataset")
+    if not isinstance(local_template, str) or any(
+        "{p1}" not in path or "{p2}" not in path for path in (template, local_template)
+    ):
+        raise ValueError("both numerator and local dataset paths must identify each momentum partition")
+    ratios = []
+    reference_local = None
+    for p1, p2 in partitions:
+        num = {
+            **record,
+            "dataset": template.replace("{p1}", str(p1)).replace("{p2}", str(p2)),
+            "selectors": {**selectors, "input_transform": "c32p23_midpoint", "p1": p1, "p2": p2},
+        }
+        local = {
+            **record,
+            "dataset": local_template.format(p1=p1, p2=p2),
+            "dims": ["bootstrap", "t"],
+            "coords": {"t": record["coords"]["t"]},
+            "correlator_type": "two_point",
+            "selectors": {**selectors, "input_transform": "c32p23_local_real", "bT": 0},
+        }
+        rotated = _c32p23_input_transform(_read_correlator_values(handle, num, count, "bootstrap"), num, ensemble)
+        denominator = _c32p23_input_transform(
+            _read_correlator_values(handle, local, count, "bootstrap"), local, ensemble
+        )
+        if reference_local is None:
+            reference_local = denominator
+        ratios.append(rotated / denominator[..., None])
+    # wf_over_2pt divides by this same measured real correlator. Its fit likelihood
+    # then contains exactly the pointwise arithmetic mean of the individual ratios.
+    values = np.mean(ratios, axis=0) * reference_local[..., None]
+    if not np.isfinite(values).all():
+        raise ValueError("nonfinite C32P23 partition mean")
+    return values
+
+
+def _resolve_configuration_ids(records: list[dict[str, Any]], descriptor_directory: Path) -> None:
+    metadata: dict[Path, Any] = {}
+    for index, record in enumerate(records):
+        selectors = record.get("selectors")
+        if not isinstance(selectors, dict) or "configuration_ids_from" not in selectors:
+            continue
+        ref = selectors["configuration_ids_from"]
+        if ("configuration_ids" in selectors or not isinstance(ref, dict) or set(ref) != {"json", "keys"}
+                or not isinstance(ref["json"], str) or not isinstance(ref["keys"], list)
+                or not ref["keys"] or not all(isinstance(part, str) for part in ref["keys"])):
+            raise ValueError("configuration_ids_from requires a JSON path and a nonempty list of object keys")
+        path = (descriptor_directory / ref["json"]).resolve()
+        if path.suffix.lower() != ".json":
+            raise ValueError("configuration_ids_from must point to a .json file")
+        if path not in metadata:
+            metadata[path] = json.loads(path.read_text(encoding="utf-8"))
+        ids = metadata[path]
+        for key in ref["keys"]:
+            if not isinstance(ids, dict) or key not in ids:
+                raise ValueError("configuration_ids_from keys do not identify a metadata list")
+            ids = ids[key]
+        if (not isinstance(ids, list) or len(ids) != record["count"]
+                or any(not isinstance(item, (int, str)) or isinstance(item, bool) for item in ids)
+                or len(set(map(str, ids))) != len(ids)):
+            raise ValueError("configuration_ids_from must identify each raw configuration uniquely in order")
+        # Other jobs and YAML aliases can share the cached record or its selectors.
+        records[index] = {**record, "selectors": {**selectors, "configuration_ids": list(map(str, ids))}}
 
 
 def _read_descriptor_records(path: Path) -> dict[str, dict[str, Any]]:
@@ -53,6 +227,7 @@ def _load_selected_records(path: Path, selected: list[dict[str, Any]]) -> dict[s
         raise ValueError("correlator count must be an integer of at least two")
     if any(value != counts[0] for value in counts[1:]):
         raise ValueError("selected correlators must share one configuration count")
+    _resolve_configuration_ids(selected, path.parent)
     descriptor = {
         "ensemble": ensembles[0],
         "configuration_count": counts[0],
@@ -88,8 +263,20 @@ def _load_selected_records(path: Path, selected: list[dict[str, Any]]) -> dict[s
             "current",
             "source_sink_separation",
         }
-        if set(record) != required:
+        if set(record) - {"sampling"} != required:
             raise ValueError(f"correlator record must contain exactly: {sorted(required)}")
+        sampling = record.get("sampling")
+        if sampling is not None and (
+            not isinstance(sampling, dict)
+            or set(sampling) != {"mode", "resample_id"}
+            or sampling["mode"] != "bootstrap"
+            or not isinstance(sampling["resample_id"], str)
+            or not sampling["resample_id"].strip()
+        ):
+            raise ValueError("sampling requires mode=bootstrap and a nonempty paired resample_id")
+        if sampling is not None and "resample_group" in record.get("selectors", {}):
+            raise ValueError("precomputed bootstrap inputs cannot declare a raw resample_group")
+        sample_dim = "bootstrap" if sampling is not None else "configuration"
         if (
             not isinstance(record["id"], str)
             or not record["id"]
@@ -103,9 +290,9 @@ def _load_selected_records(path: Path, selected: list[dict[str, Any]]) -> dict[s
             record["format"] != "hdf5"
             or not isinstance(record["dims"], list)
             or not record["dims"]
-            or record["dims"][0] != "configuration"
+            or record["dims"][0] != sample_dim
         ):
-            raise ValueError("only HDF5 descriptors with configuration as the first dimension are supported")
+            raise ValueError(f"HDF5 descriptor first dimension must be {sample_dim}")
         if any(not isinstance(dim, str) or not dim or dim == "resample" for dim in record["dims"]) or len(
             set(record["dims"])
         ) != len(record["dims"]):
@@ -159,57 +346,19 @@ def _load_selected_records(path: Path, selected: list[dict[str, Any]]) -> dict[s
             raise ValueError(f"correlator HDF5 input does not exist: {hdf5_path.resolve()}")
         import h5py
 
-        placeholders = re.findall(r"{([A-Za-z][A-Za-z0-9_]*)}", record["dataset"])
-        if len(placeholders) != len(set(placeholders)) or any(
-            dim not in record["dims"] or dim not in record["coords"] or dim in dataset_dims for dim in placeholders
-        ):
-            raise ValueError("dataset placeholders must be unique coordinate dimensions outside dataset_dims")
-        remaining_dims = [dim for dim in record["dims"] if dim not in placeholders]
-        if set(remaining_dims) != set(dataset_dims):
-            raise ValueError("dataset_dims plus dataset placeholders must cover dims exactly")
-        shape = [
-            configuration_count if dim == "configuration" else len(record["coords"].get(dim, []))
-            for dim in record["dims"]
-        ]
-        if any(size == 0 for size in shape):
-            raise ValueError("every non-configuration dimension needs nonempty coordinates")
-        values = None
-        coordinate_products = (
-            itertools.product(*(record["coords"][dim] for dim in placeholders)) if placeholders else [()]
-        )
         with h5py.File(hdf5_path, "r") as handle:
-            for coordinate_values in coordinate_products:
-                selected = dict(zip(placeholders, coordinate_values))
-                dataset_name = record["dataset"].format(**selected)
-                if dataset_name not in handle:
-                    raise ValueError(f"HDF5 dataset does not exist: {dataset_name}")
-                leaf = np.asarray(handle[dataset_name])
-                if leaf.ndim != len(dataset_dims):
-                    raise ValueError(f"dataset rank does not match dataset_dims: {dataset_name}")
-                sizes = dict(zip(dataset_dims, leaf.shape))
-                if sizes.get("configuration") != configuration_count:
-                    raise ValueError(f"configuration count does not match descriptor: {dataset_name}")
-                for dim, size in sizes.items():
-                    if dim != "configuration" and size > len(record["coords"][dim]):
-                        raise ValueError(f"dataset is longer than declared coordinate {dim}: {dataset_name}")
-                if values is None:
-                    values = np.zeros(shape, dtype=leaf.dtype)
-                elif values.dtype != leaf.dtype:
-                    raise ValueError("templated HDF5 datasets must share one dtype")
-                target_dims = [dim for dim in record["dims"] if dim not in placeholders]
-                leaf = np.transpose(leaf, [dataset_dims.index(dim) for dim in target_dims])
-                selection = []
-                for dim in record["dims"]:
-                    if dim in selected:
-                        selection.append(record["coords"][dim].index(selected[dim]))
-                    elif dim == "configuration":
-                        selection.append(slice(None))
-                    else:
-                        selection.append(slice(0, sizes[dim]))
-                values[tuple(selection)] = leaf
-        assert values is not None
-        if not np.issubdtype(values.dtype, np.number):
-            raise ValueError("HDF5 correlator datasets must be real or complex numeric arrays")
+            if "input_transform" in record["selectors"] and (
+                sampling is None
+                or handle.attrs.get("resample_mode") != "bootstrap"
+                or sampling["resample_id"] != handle.attrs.get("source_sha256")
+            ):
+                raise ValueError("C32P23 input transform requires the declared paired bootstrap source")
+            if record["selectors"].get("input_transform") == "c32p23_midpoint_partition_mean":
+                values = _c32p23_partition_mean(handle, record, ensemble, configuration_count)
+            else:
+                values = _read_correlator_values(handle, record, configuration_count, sample_dim)
+        if record["selectors"].get("input_transform") not in {None, "c32p23_midpoint_partition_mean"}:
+            values = _c32p23_input_transform(values, record, ensemble)
         dims = list(record["dims"])
         coords = record["coords"]
         if values.ndim != len(dims) or values.shape[0] != len(configuration_ids):
@@ -240,13 +389,37 @@ def _load_selected_records(path: Path, selected: list[dict[str, Any]]) -> dict[s
             "bz_direction",
             "bT",
             "momentum",
+            "zdir",
+            "p1",
+            "p2",
+            "phase_convention",
+            "input_transform",
             "resample_group",
             "observable",
             "bT_fm",
             "momentum_index",
+            "gpd_case",
+            "projector",
+            "gamma",
+            "stout",
+            "gpd_flavor",
+            "gpd_direction",
         ):
             if key in record["selectors"]:
                 attrs[key] = record["selectors"][key]
+        if attrs.get("input_transform") == "c32p23_local_real":
+            attrs["local_dataset"] = record["dataset"]
+        elif attrs.get("input_transform") == "c32p23_midpoint_partition_mean":
+            parts = record["selectors"]["momentum_partitions"]
+            attrs.update(
+                momentum_partitions=json.dumps(parts),
+                p1=json.dumps([pair[0] for pair in parts]),
+                p2=json.dumps([pair[1] for pair in parts]),
+                partition_combination="equal mean of separately midpoint-rotated local ratios per bootstrap and t",
+                partition_reference_local_dataset=record["selectors"]["partition_local_dataset"].format(
+                    p1=parts[0][0], p2=parts[0][1]
+                ),
+            )
         direction = record["selectors"].get("longitudinal_direction")
         if direction is not None:
             direction = np.asarray(direction, dtype=float)
@@ -267,9 +440,12 @@ def _load_selected_records(path: Path, selected: list[dict[str, Any]]) -> dict[s
             value = record.get(key, current.get(key))
             if value is not None:
                 attrs[key] = value
+        if sampling is not None:
+            attrs["resample_id"] = sampling["resample_id"]
+            attrs["sampling_origin"] = "precomputed_bootstrap"
         raw = EnsembleData(
             ensemble,
-            "raw",
+            "bootstrap" if sampling is not None else "raw",
             [values[index] for index in range(values.shape[0])],
             dims[1:],
             {dim: coords[dim] for dim in dims[1:]},
@@ -281,8 +457,15 @@ def _load_selected_records(path: Path, selected: list[dict[str, Any]]) -> dict[s
 
 
 def resample_correlators(
-    raw: dict[str, Any], *, mode: str, group: str, bin_size: int, n_boot: int | None, seed: int,
+    raw: dict[str, Any],
+    *,
+    mode: str,
+    group: str,
+    bin_size: int,
+    n_boot: int | None,
+    seed: int,
     tracked: bool = False,
+    bootstrap_indices: np.ndarray | None = None,
 ) -> dict[str, EnsembleData]:
     """Apply one explicit plan to every configuration-aligned correlator."""
     data = raw["correlators"]
@@ -290,6 +473,16 @@ def resample_correlators(
     n_configurations = first.n_sample
     if any(item.n_sample != n_configurations for item in data.values()):
         raise ValueError("configuration counts differ inside one resample group")
+    modes = {item.resample for item in data.values()}
+    if modes != {"raw"}:
+        if modes != {"bootstrap"}:
+            raise ValueError("cannot mix raw configurations and precomputed bootstrap samples")
+        if mode != "bootstrap" or bin_size != 1 or n_boot != n_configurations:
+            raise ValueError("precomputed bootstrap requires bootstrap mode, bin_size=1 and matching samples")
+        identifiers = {item.attrs.get("resample_id") for item in data.values()}
+        if len(identifiers) != 1 or not next(iter(identifiers)):
+            raise ValueError("precomputed bootstrap inputs require one matching nonempty resample_id")
+        return dict(data)
     if bin_size < 1 or n_configurations // bin_size < 2:
         raise ValueError("bin_size leaves fewer than two configurations")
     plan_seed: int | None = None
@@ -300,6 +493,15 @@ def resample_correlators(
             plan_seed = int.from_bytes(digest[:8], "little")
     elif mode != "jackknife":
         raise ValueError("resampling must be bootstrap or jackknife")
+    explicit_digest = None
+    if bootstrap_indices is not None:
+        if (not tracked or mode != "bootstrap" or bin_size != 1
+                or bootstrap_indices.shape != (n_boot, n_configurations)
+                or bootstrap_indices.dtype.kind not in "iu"
+                or np.any((bootstrap_indices < 0) | (bootstrap_indices >= n_configurations))):
+            raise ValueError("explicit bootstrap indices require a tracked, unbinned plan of valid zero-based rows")
+        explicit_digest = hashlib.sha256(bootstrap_indices.astype("<i8").tobytes()).hexdigest()
+        plan_seed = None
     plan_header = json.dumps(
         {
             "group": group,
@@ -312,11 +514,17 @@ def resample_correlators(
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
+    if explicit_digest is not None:
+        plan_header += explicit_digest.encode()
     resample_id = hashlib.sha256(plan_header).hexdigest()
     result: dict[str, EnsembleData] = {}
     for correlator_id, item in data.items():
         prepared = item.bin(bin_size) if bin_size > 1 else item
-        if mode == "bootstrap":
+        if bootstrap_indices is not None:
+            values = [np.asarray(prepared.values)[row].mean(axis=0) for row in bootstrap_indices]
+            sampled = EnsembleData(prepared.ensemble, "bootstrap", values, prepared.dims, prepared.coords,
+                                   attrs=prepared.attrs, name=prepared.name)
+        elif mode == "bootstrap":
             sampled = prepared.bootstrap(int(n_boot), seed=plan_seed)
         else:
             sampled = prepared.jackknife()
@@ -325,17 +533,22 @@ def resample_correlators(
         if tracked:
             frame_header = json.dumps(
                 {"algorithm": "group-bootstrap-v1", "seed": int(seed), "samples": int(n_boot)}
-                if mode == "bootstrap" else {"algorithm": "group-jackknife-v1"}, sort_keys=True
+                if mode == "bootstrap"
+                else {"algorithm": "group-jackknife-v1"},
+                sort_keys=True,
             )
-            attrs.update({
-                "replica_frame_id": hashlib.sha256(frame_header.encode()).hexdigest(),
-                "resample_lineage": json.dumps({group: resample_id}, sort_keys=True, separators=(",", ":")),
-                "configuration_ids": json.dumps(raw.get("configuration_ids", [])),
-            })
+            attrs.update(
+                {
+                    "replica_frame_id": hashlib.sha256(frame_header.encode()).hexdigest(),
+                    "resample_lineage": json.dumps({group: resample_id}, sort_keys=True, separators=(",", ":")),
+                    "configuration_ids": json.dumps(raw.get("configuration_ids", [])),
+                }
+            )
+            if explicit_digest is not None:
+                attrs["bootstrap_indices_sha256"] = explicit_digest
+                attrs["replica_frame_id"] = resample_id
             if mode == "jackknife":
-                attrs["jackknife_groups"] = json.dumps(
-                    {group: sampled.n_sample}, sort_keys=True, separators=(",", ":")
-                )
+                attrs["jackknife_groups"] = json.dumps({group: sampled.n_sample}, sort_keys=True, separators=(",", ":"))
                 attrs["central_estimator"] = "mean_native_jackknife"
         result[correlator_id] = EnsembleData(
             sampled.ensemble,
@@ -390,10 +603,14 @@ def _finite_fit_configurations(data: EnsembleData, params: dict[str, Any]) -> np
             domain &= keep_by_z.reshape(shape)
         else:
             domain &= keep.reshape(shape)
-    if "tsep" in data.dims and "tau" in data.dims:
-        tseps = np.asarray(data.coords["tsep"], dtype=float)
+    single_tsep = data.attrs.get("source_sink_separation") if params.get("decompose_gpd") is not None else None
+    if "tau" in data.dims and ("tsep" in data.dims or single_tsep is not None):
+        has_tsep_axis = "tsep" in data.dims
+        tseps = np.asarray(data.coords["tsep"] if has_tsep_axis else [single_tsep], dtype=float)
         taus = np.asarray(data.coords["tau"], dtype=float)
         windows = params.get("pt3_windows", [])
+        if not has_tsep_axis and windows and not any(single_tsep in window["tsep_ls"] for window in windows):
+            return np.ones(data.n_sample, dtype=bool)
         keep = np.full((len(tseps), len(taus)), not bool(windows), dtype=bool)
         for window in windows:
             cut = int(window["tau_cut"])
@@ -403,10 +620,11 @@ def _finite_fit_configurations(data: EnsembleData, params: dict[str, Any]) -> np
                 & (taus[None, :] <= tseps[:, None] - cut)
             )
         shape = [1] * len(data.dims)
-        shape[data.dims.index("tsep")] = len(tseps)
         shape[data.dims.index("tau")] = len(taus)
-        if data.dims.index("tsep") > data.dims.index("tau"):
-            keep = keep.T
+        if has_tsep_axis:
+            shape[data.dims.index("tsep")] = len(tseps)
+            if data.dims.index("tsep") > data.dims.index("tau"):
+                keep = keep.T
         domain &= keep.reshape(shape)
     if not np.any(domain):
         raise ValueError("authored fit windows select no raw correlator data")
@@ -416,7 +634,7 @@ def _finite_fit_configurations(data: EnsembleData, params: dict[str, Any]) -> np
     complex_arithmetic = params.get("tmd_phase_rotation") or bool(
         scopes & {"3pt_over_2pt", "3pt_over_3pt", "FH", "wf_over_2pt"}
     )
-    if not complex_arithmetic:
+    if not complex_arithmetic and params.get("decompose_gpd") is None:
         if params.get("component") == "re":
             values = values.real
         elif params.get("component") == "im":
@@ -437,6 +655,8 @@ def prepare_resampling_groups(document: dict[str, Any], root: Path) -> dict[str,
     descriptors: dict[Path, dict[str, dict[str, Any]]] = {}
     for job in block.get("jobs", []):
         params = {**block.get("defaults", {}), **job}
+        gpd_enabled = params.get("decompose_gpd") is not None
+        sources = []
         for source in job.get("inputs", {}).get("correlators", []):
             path = Path(source["json"])
             if not path.is_absolute():
@@ -447,49 +667,101 @@ def prepare_resampling_groups(document: dict[str, Any], root: Path) -> dict[str,
             record = descriptors[path].get(source["id"])
             if record is None:
                 raise ValueError(f"correlator id {source['id']!r} is missing from {path}")
+            sources.append((path, record))
+        state_windows = params.get("pt2_windows_non_forward")
+        if state_windows:
+            initial_momenta = {
+                tuple(record["source_momentum"]) for _, record in sources if record["correlator_type"] == "three_point"
+            }
+            final_momenta = {
+                tuple(record["sink_momentum"]) for _, record in sources if record["correlator_type"] == "three_point"
+            }
+        for path, record in sources:
             group = record.get("selectors", {}).get("resample_group")
             if group is None:
                 continue
             if not isinstance(group, str) or not group:
                 raise ValueError("resample_group must be a nonempty string")
             loaded = _load_selected_records(path, [record])
-            data = loaded["correlators"][source["id"]]
+            identities = loaded["descriptor"]["correlators"][0]["selectors"].get("configuration_ids")
+            data = loaded["correlators"][record["id"]]
             count = data.n_sample
-            identities = record.get("selectors", {}).get("configuration_ids", list(range(count)))
+            explicit = identities is not None
+            identities = identities if explicit else list(range(count))
             if not isinstance(identities, list) or len(identities) != count or len(set(map(str, identities))) != count:
                 raise ValueError("configuration_ids must uniquely identify every raw configuration in order")
             identities = list(map(str, identities))
             geometry = tuple(getattr(data.ensemble, name) for name in ("a_s", "a_t", "L_s", "L_t"))
             if group in groups:
-                if groups[group]["all_configuration_ids"] != identities or groups[group]["geometry"] != geometry:
+                earlier = groups[group]
+                same_ids = earlier["all_configuration_ids"] == identities
+                if gpd_enabled and explicit and earlier["explicit_ids"]:
+                    same_ids = set(earlier["all_configuration_ids"]) == set(identities)
+                if not same_ids or earlier["geometry"] != geometry or earlier["explicit_ids"] != explicit:
                     raise ValueError(f"resample_group '{group}' has inconsistent configuration ordering or lattice")
             else:
-                groups[group] = {"all_configuration_ids": identities, "geometry": geometry}
+                groups[group] = {
+                    "all_configuration_ids": identities,
+                    "canonical_configuration_ids": identities,
+                    "geometry": geometry,
+                    "explicit_ids": explicit,
+                }
                 masks[group] = np.ones(count, dtype=bool)
                 exclusion_reasons[group] = {}
-            finite = _finite_fit_configurations(data, params)
+            if gpd_enabled and explicit and identities != groups[group]["canonical_configuration_ids"]:
+                index_by_id = {identity: index for index, identity in enumerate(identities)}
+                identities = groups[group]["canonical_configuration_ids"]
+                order = [index_by_id[identity] for identity in identities]
+                data = EnsembleData(
+                    data.ensemble,
+                    data.resample,
+                    list(np.asarray(data.values)[order]),
+                    data.dims,
+                    data.coords,
+                    attrs=data.attrs,
+                    name=data.name,
+                )
+            fit_params = params
+            if state_windows and record["correlator_type"] == "two_point":
+                momentum = tuple(record["sink_momentum"])
+                windows = []
+                windows.extend(
+                    pair[state]
+                    for pair in state_windows
+                    for state, momenta in (("initial", initial_momenta), ("final", final_momenta))
+                    if momentum in momenta and pair[state] not in windows
+                )
+                fit_params = {
+                    **params,
+                    "pt2_windows": windows,
+                }
+            finite = _finite_fit_configurations(data, fit_params)
             masks[group] &= finite
             for index in np.flatnonzero(~finite):
-                exclusion_reasons[group].setdefault(str(index), []).append({
-                    "configuration_id": identities[index],
-                    "job_id": job["id"],
-                    "correlator_id": source["id"],
-                    "reason": "nonfinite_in_authored_fit_domain",
-                })
+                exclusion_reasons[group].setdefault(str(index), []).append(
+                    {
+                        "configuration_id": identities[index],
+                        "job_id": job["id"],
+                        "correlator_id": record["id"],
+                        "reason": "nonfinite_in_authored_fit_domain",
+                    }
+                )
     for group, entry in groups.items():
         mask = masks[group]
         retained = np.flatnonzero(mask).tolist()
         if len(retained) // int(document["metadata"]["bin_size"]) < 2:
             raise ValueError(f"resample_group '{group}' has fewer than two valid configuration bins")
-        entry.update({
-            "retained_indices": retained,
-            "excluded_indices": np.flatnonzero(~mask).tolist(),
-            "configuration_ids": [entry["all_configuration_ids"][index] for index in retained],
-            "exclusion_reasons": {
-                index: sorted(reasons, key=lambda reason: (reason["job_id"], reason["correlator_id"]))
-                for index, reasons in sorted(exclusion_reasons[group].items(), key=lambda item: int(item[0]))
-            },
-        })
+        entry.update(
+            {
+                "retained_indices": retained,
+                "excluded_indices": np.flatnonzero(~mask).tolist(),
+                "configuration_ids": [entry["canonical_configuration_ids"][index] for index in retained],
+                "exclusion_reasons": {
+                    index: sorted(reasons, key=lambda reason: (reason["job_id"], reason["correlator_id"]))
+                    for index, reasons in sorted(exclusion_reasons[group].items(), key=lambda item: int(item[0]))
+                },
+            }
+        )
     return groups
 
 
@@ -565,19 +837,29 @@ def ensure_raw_correlators(
         if group not in groups:
             raise ValueError(f"resampling group '{group}' was not preflighted")
         plan = groups[group]
-        indices = np.asarray(plan["retained_indices"], dtype=int)
+        retained = np.asarray(plan["retained_indices"], dtype=int)
         configuration_ids = list(plan["configuration_ids"])
-        selected = {
-            key: EnsembleData(
-                item.ensemble, "raw", list(np.asarray(item.values)[indices]), item.dims, item.coords,
+        gpd_enabled = getattr(context, "params", {}).get("decompose_gpd") is not None
+        for identifier, item in selected.items():
+            indices = retained
+            if gpd_enabled:
+                identities = records[identifier].get("selectors", {}).get("configuration_ids")
+                if identities is not None:
+                    index_by_id = {str(identity): index for index, identity in enumerate(identities)}
+                    indices = [index_by_id[identity] for identity in configuration_ids]
+            selected[identifier] = EnsembleData(
+                item.ensemble,
+                "raw",
+                list(np.asarray(item.values)[indices]),
+                item.dims,
+                item.coords,
                 attrs={
                     **item.attrs,
                     "excluded_configurations": json.dumps(plan["excluded_indices"]),
                     "excluded_configuration_reasons": json.dumps(plan["exclusion_reasons"], sort_keys=True),
-                }, name=item.name,
+                },
+                name=item.name,
             )
-            for key, item in selected.items()
-        }
     context.state["correlator_resample_group"] = group
     context.state["correlator_tracked_resampling"] = tracked
     context.state["correlator_records"] = records
@@ -598,6 +880,15 @@ def ensure_correlators(
         return existing
 
     raw = ensure_raw_correlators(context, selected_ids)
+    bootstrap_indices = None
+    archive_path = context.inputs.get("bootstrap_metadata")
+    if archive_path is not None:
+        archive = json.loads(Path(archive_path).read_text(encoding="utf-8"))
+        draw_plan = archive.get("bootstrap_index", archive)
+        archive_ids = list(map(str, draw_plan["configuration_ids"]))
+        if archive_ids != context.state.get("correlator_configuration_ids"):
+            raise ValueError("bootstrap draw IDs must match the retained ordered correlator configuration IDs")
+        bootstrap_indices = np.asarray(draw_plan["indices"])
     resampled = resample_correlators(
         {
             "correlators": raw,
@@ -609,10 +900,16 @@ def ensure_correlators(
         n_boot=context.manifest["metadata"].get("samples"),
         seed=int(context.manifest["metadata"]["random_seed"]),
         tracked=bool(context.state.get("correlator_tracked_resampling", False)),
+        bootstrap_indices=bootstrap_indices,
     )
     context.state["correlators"] = resampled
     return resampled
 
 
-__all__ = ["ensure_correlators", "ensure_raw_correlators", "load_descriptor", "resample_correlators",
-           "prepare_resampling_groups"]
+__all__ = [
+    "ensure_correlators",
+    "ensure_raw_correlators",
+    "load_descriptor",
+    "resample_correlators",
+    "prepare_resampling_groups",
+]

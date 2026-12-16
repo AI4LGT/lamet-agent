@@ -15,6 +15,8 @@ _CACHE_KEY = "fourier_tail_range_suggestion"
 
 def ensure(context: ToolContext, session: LlmSession) -> None:
     """Initialize this job's Fourier evidence exactly once."""
+    if getattr(context, "params", {}).get("method") == "backus_gilbert":
+        return
     if session.has_context(_CONTEXT_KEY):
         return
     data, z_grid_step = prepare(context)
@@ -81,4 +83,10 @@ def zmax_fm(context: ToolContext, session: LlmSession) -> list[float]:
     return list(initial(context, session)["zmax_fm"])
 
 
-__all__ = ["ensure", "initial", "revise", "zmax_fm", "zmin_fm"]
+def bg_zmax(context: ToolContext, session: LlmSession) -> int:
+    from .ask_for_bg_parameters import recommend_zmax
+
+    return recommend_zmax(context, session)
+
+
+__all__ = ["bg_zmax", "ensure", "initial", "revise", "zmax_fm", "zmin_fm"]

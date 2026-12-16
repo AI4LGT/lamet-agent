@@ -155,6 +155,29 @@ def test_group_preflight_unions_invalid_configs_only_over_all_authored_fit_domai
     assert converted.ensemble == ensemble
 
 
+def test_group_preflight_reuses_descriptor_with_external_configuration_ids(tmp_path):
+    path, _ = _descriptor(tmp_path)
+    record = _input._read_config(path)["correlators"][0]
+    record["selectors"]["configuration_ids_from"] = {"json": "metadata.json", "keys": ["ids"]}
+    path.write_text(f"correlators:\n  - {json.dumps(record)}\n", encoding="utf-8")
+    (tmp_path / "metadata.json").write_text('{"ids": [10, 20, 30, 40, 50, 60]}', encoding="utf-8")
+    block = {
+        "defaults": {"fit_scope": ["qda"], "component": "both", "pt2_windows": [{"tmin": 2, "tmax": 5}]},
+        "jobs": [
+            {"id": name, "inputs": {"correlators": [{"json": path.name, "id": "a"}]}}
+            for name in ("first", "second")
+        ],
+    }
+    document = {"metadata": {"bin_size": 1}, "stages": {"correlator_analysis": block}}
+
+    with patch.object(_input, "_read_config", wraps=_input._read_config) as parse:
+        group = prepare_resampling_groups(document, tmp_path)["shared"]
+
+    parse.assert_called_once_with(path)
+    assert group["configuration_ids"] == ["10", "30", "40", "50", "60"]
+    assert [reason["job_id"] for reason in group["exclusion_reasons"]["1"]] == ["first", "second"]
+
+
 def test_tmd_reference_and_application_keep_shared_denominator_covariance():
     samples = _sample("p0", 20)
     values = np.stack((2 * samples.values, 4 * samples.values), axis=1)

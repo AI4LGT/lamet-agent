@@ -5,20 +5,24 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping
+from numbers import Real
 from typing import Any
 
 import numpy as np
 
 from lamet_agent.agent import ToolContext
 from lamet_agent.kernels.implementation import HBAR_C_GEV_FM
+from lamet_agent.stages._kinematics import _longitudinal_skewness
 from lamet_agent.stages.fourier_transform.physics import (
     _NUCLEON_HADRONS,
+    bind_sample_error_mode,
     complete_signed_z,
     load_data,
+    prepare_tmdwf_projection,
 )
 
 
-GPD_MIN_ZMIN_FM = 0.5
+TAIL_MIN_ZMIN_FM = 0.5
 
 
 def shifted_zmin_fm(value: float, offset: int, z_grid_step_fm: float) -> float:
@@ -30,8 +34,13 @@ def effective_zmin_fm(context: ToolContext, z_grid_step_fm: float) -> list[float
     offset = int(context.params["tail_window_step_offset"])
     lower = [shifted_zmin_fm(value, offset, z_grid_step_fm) for value in context.params["zmin_fm"]]
     target = str(context.manifest["metadata"]["target_observable"]).lower()
-    if target == "gpd" and any(value < GPD_MIN_ZMIN_FM for value in lower):
-        raise ValueError("GPD tail fits require effective zmin_fm >= 0.5 fm after tail_window_step_offset")
+    minimum = TAIL_MIN_ZMIN_FM
+    if target == "gpd":
+        minimum = float(context.params.get("gpd_min_zmin_fm", minimum))
+    if any(value < minimum for value in lower):
+        raise ValueError(
+            f"Fourier tail fits require effective zmin_fm >= {minimum:g} fm after tail_window_step_offset"
+        )
     return lower
 
 
@@ -45,7 +54,14 @@ def derive_conventions(attrs: Mapping[str, object], *, target_observable: str, s
         raise ValueError("the migrated Fourier examples require parton='quark' provenance")
     if gfix not in {"GI", "CG"}:
         raise ValueError("Fourier input must carry GI or CG gfix provenance")
-    if target == "da":
+    if target in {"da", "tmdwf"}:
+        if target == "tmdwf" and (
+            gfix != "GI"
+            or attrs.get("phase_convention") != "endpoint_from_even_midpoint"
+            or attrs.get("renormalization_scheme") != "tmdwf_wilson_loop"
+            or attrs.get("tmdwf_projection") not in {"real", "imag"}
+        ):
+            raise ValueError("GI TMDWF Fourier input requires a Wilson-renormalized midpoint projection")
         if sector != "full":
             raise ValueError("DA Fourier transformation requires sector='full'")
         source_component, output_scale = "both", 1.0
@@ -65,7 +81,7 @@ def derive_conventions(attrs: Mapping[str, object], *, target_observable: str, s
             raise ValueError("GPD Fourier input must carry supported polarization provenance")
         if sector not in {"sea", "valence", "singlet", "full"}:
             raise ValueError("GPD Fourier sector must be sea, valence, singlet, or full")
-        source_component, output_scale = "both", 1.0
+        source_component, output_scale = str(attrs.get("fitting_component", attrs.get("source_component", "both"))), 1.0
     else:
         raise ValueError("the migrated Fourier conventions support PDF, DA, and GPD targets")
     return {
@@ -86,6 +102,28 @@ def _momentum_vector(data: Any, key: str) -> tuple[int, int, int]:
     if not isinstance(value, (list, tuple)) or len(value) != 3:
         raise ValueError(f"Fourier GPD input requires {key} provenance")
     return tuple(int(component) for component in value)
+
+
+def _rephase_measured_gpd(data: Any, *, target_phase: str, delta_momentum_gev: float) -> Any:
+    """Convert a full signed-z GPD between the documented endpoint phases."""
+    shifts = {"barpsi_at_0": 0.0, "mid_at_0": 0.5 * float(delta_momentum_gev), "psi_at_0": float(delta_momentum_gev)}
+    # This is the existing raw-input convention used by the GPD tail model when
+    # no source phase attr is present; the requested phase is applied below.
+    source_phase = str(data.attrs.get("phase_transfer_gpd", "barpsi_at_0"))
+    if source_phase not in shifts or target_phase not in shifts:
+        raise ValueError("phase_transfer_gpd must be mid_at_0, barpsi_at_0, or psi_at_0")
+    if not math.isfinite(float(delta_momentum_gev)):
+        raise ValueError("GPD delta momentum must be finite before phase conversion")
+    z = np.asarray(data.coords["z"], dtype=float)
+    z_axis = data.dims.index("z")
+    shape = [1] * len(data.dims)
+    shape[z_axis] = z.size
+    phase_delta = shifts[target_phase] - shifts[source_phase]
+    phase = np.exp(1j * phase_delta * z / HBAR_C_GEV_FM).reshape(shape)
+    result = data.copy(deep=False)
+    result.array = data.array.copy(data=np.asarray(data.values) * phase)
+    result.array.attrs["phase_transfer_gpd"] = target_phase
+    return result
 
 
 def _gpd_signed_pair(
@@ -156,20 +194,23 @@ def _gpd_signed_pair(
     )
 
 
-def prepare(context: ToolContext) -> tuple[Any, float]:
+def prepare(context: ToolContext) -> tuple[Any, float | None]:
     """Load and complete the coordinate-space input without requiring fit ranges."""
     existing = context.state.get("fourier_input")
     inspection = context.state.get("tail_inspection")
     if existing is not None and isinstance(inspection, dict):
+        existing = bind_sample_error_mode(existing, context.manifest["metadata"])
+        context.state["fourier_input"] = existing
         return existing, float(inspection["z_grid_step_fm"])
     value = context.inputs["input"]
     if isinstance(value, list):
         if len(value) != 1:
             raise ValueError("Fourier input accepts one source")
         value = value[0]
-    data = load_data(value)
+    data = bind_sample_error_mode(load_data(value), context.manifest["metadata"])
     target = str(context.manifest["metadata"]["target_observable"]).lower()
-    if target in {"pdf", "gpd"}:
+    bg = getattr(context, "params", {}).get("method") == "backus_gilbert"
+    if not bg and target in {"pdf", "gpd"}:
         hadron = str(data.attrs.get("hadron", "")).strip().lower()
         if hadron != "pion" and hadron not in _NUCLEON_HADRONS:
             allowed = ", ".join(sorted({"pion", *_NUCLEON_HADRONS}))
@@ -177,6 +218,67 @@ def prepare(context: ToolContext) -> tuple[Any, float]:
                 f"Fourier input hadron must be one of {allowed} for {target.upper()} tails; "
                 f"got {hadron or '<missing>'}"
             )
+    if target == "gpd":
+        gpd_components = data.coords.get("gpd", [])
+        if gpd_components and context.params["gpd_component"] != "all":
+            data = data.at("gpd", context.params["gpd_component"])
+            data.array.attrs["gpd_component"] = context.params["gpd_component"]
+        if "flavor" in data.dims and context.params["gpd_flavor"] != "all":
+            data = data.at("flavor", context.params["gpd_flavor"])
+            data.array.attrs["gpd_flavor"] = context.params["gpd_flavor"]
+        source_momentum = _momentum_vector(data, "source_momentum")
+        sink_momentum = _momentum_vector(data, "sink_momentum")
+        initial_pz = float(source_momentum[2] * data.ensemble.k_s)
+        final_pz = float(sink_momentum[2] * data.ensemble.k_s)
+        delta_momentum = float((sink_momentum[2] - source_momentum[2]) * data.ensemble.k_s)
+        average_momentum = 0.5 * (final_pz + initial_pz)
+        xi_value = None if bg else data.attrs.get("xi")
+        t_value = data.attrs.get("t_gev2")
+        attrs = data.array.attrs
+        attrs.pop("t_gev2", None)
+        attrs.update(
+            {
+                "initial_momentum": json.dumps(source_momentum),
+                "final_momentum": json.dumps(sink_momentum),
+                "initial_momentum_gev": initial_pz,
+                "final_momentum_gev": final_pz,
+                "delta_momentum_gev": delta_momentum,
+                "phase_momentum_source": "ensemble_discrete_momentum",
+                "momentum_gev": average_momentum,
+                "Pz_gev": average_momentum,
+                "xi": float(xi_value)
+                if isinstance(xi_value, Real)
+                and not isinstance(xi_value, bool)
+                and math.isfinite(float(xi_value))
+                else _longitudinal_skewness(initial_pz, final_pz),
+            }
+        )
+        if isinstance(t_value, Real) and not isinstance(t_value, bool):
+            attrs["t_gev2"] = float(t_value)
+        elif np.array_equal(source_momentum, sink_momentum):
+            attrs["t_gev2"] = 0.0
+        elif str(data.attrs.get("hadron", "")).strip().lower() == "pion":
+            initial_energy = np.sqrt(
+                float(data.ensemble.m_pi) ** 2 + (float(data.ensemble.k_s) * np.linalg.norm(source_momentum)) ** 2
+            )
+            final_energy = np.sqrt(
+                float(data.ensemble.m_pi) ** 2 + (float(data.ensemble.k_s) * np.linalg.norm(sink_momentum)) ** 2
+            )
+            delta_spatial_sq = (float(data.ensemble.k_s) ** 2) * sum(
+                (sink - source) ** 2 for sink, source in zip(sink_momentum, source_momentum)
+            )
+            attrs["t_gev2"] = float((final_energy - initial_energy) ** 2 - delta_spatial_sq)
+            attrs["t_energy_source"] = "pion_dispersion"
+        if bg:
+            source_phase = str(attrs.get("phase_transfer_gpd", "barpsi_at_0"))
+            target_phase = str(context.params.get("phase_transfer_gpd", source_phase))
+            if target_phase != source_phase:
+                data = _rephase_measured_gpd(data, target_phase=target_phase, delta_momentum_gev=delta_momentum)
+            data.array.attrs.update(gpd_ft_semantics="positive_z_backus_gilbert", phase_transfer_gpd=target_phase)
+    if bg:
+        return data, None
+    if target == "tmdwf":
+        data = prepare_tmdwf_projection(data, context.params["tmdwf_projection"], context.params["negative_z"])
     if data.attrs.get("coord_unit") != "fm":
         raise ValueError("Fourier input coordinates must be in fm")
     momentum = data.attrs.get("momentum_gev")
@@ -196,73 +298,79 @@ def prepare(context: ToolContext) -> tuple[Any, float]:
         raise ValueError("Fourier input parton provenance conflicts with metadata.parton")
     if target == "gpd":
         partner_value = context.inputs.get("hermitian_partner")
-        source_momentum = _momentum_vector(data, "source_momentum")
-        sink_momentum = _momentum_vector(data, "sink_momentum")
-        delta_momentum = float(data.ensemble.k_s) * (sink_momentum[2] - source_momentum[2])
-        initial_pz = float(source_momentum[2]) * float(data.ensemble.k_s)
-        final_pz = float(sink_momentum[2]) * float(data.ensemble.k_s)
-        average_momentum = (
-            0.5 * float(data.ensemble.k_s) * (np.linalg.norm(source_momentum) + np.linalg.norm(sink_momentum))
-        )
-        initial_energy = float(
-            np.sqrt(float(data.ensemble.m_pi) ** 2 + (float(data.ensemble.k_s) * np.linalg.norm(source_momentum)) ** 2)
-        )
-        final_energy = float(
-            np.sqrt(float(data.ensemble.m_pi) ** 2 + (float(data.ensemble.k_s) * np.linalg.norm(sink_momentum)) ** 2)
-        )
-        delta_spatial_sq = (float(data.ensemble.k_s) ** 2) * sum(
-            (sink - source) ** 2 for sink, source in zip(sink_momentum, source_momentum)
-        )
-        attrs = dict(data.attrs)
-        attrs.update(
-            {
-                "initial_momentum": json.dumps(source_momentum),
-                "final_momentum": json.dumps(sink_momentum),
-                "initial_momentum_gev": initial_pz,
-                "final_momentum_gev": final_pz,
-                "delta_momentum_gev": delta_momentum,
-                "phase_momentum_source": "ensemble_discrete_momentum",
-                "momentum_gev": average_momentum,
-                "xi": (final_pz - initial_pz) / (final_pz + initial_pz)
-                if not np.isclose(final_pz + initial_pz, 0.0)
-                else float("nan"),
-                "t_gev2": (final_energy - initial_energy) ** 2 - delta_spatial_sq,
-            }
-        )
-        from lamet_agent.data import EnsembleData
-
-        data = EnsembleData(
-            data.ensemble,
-            data.resample,
-            [sample for sample in data.values],
-            data.dims,
-            data.coords,
-            attrs=attrs,
-            name=data.name,
+        q200_cases = json.loads(str(data.attrs.get("gpd_case_momenta", "[]")))
+        q200_transverse_transfers = {
+            (
+                int(case["sink"][0]) - int(case["source"][0]),
+                int(case["sink"][1]) - int(case["source"][1]),
+                int(case["source"][2]),
+            )
+            for case in q200_cases
+            if int(case["source"][2]) == int(case["sink"][2])
+        }
+        q200_xi_zero_h_e = (
+            data.attrs.get("phase_convention") == "Q200 PT z-direction symmetrization and selected-case averaging"
+            and data.attrs.get("method") == "lsqfit"
+            and data.attrs.get("fitting_form") == "NonBreit"
+            and data.attrs.get("he_definition") == "lorentz_invariant"
+            and data.attrs.get("polarization") == "unpolarized"
+            and bool(gpd_components)
+            and set(gpd_components).issubset({"H", "E"})
+            and np.isclose(float(data.attrs.get("xi", np.nan)), 0.0, rtol=0.0, atol=1e-12)
+            and source_momentum[2] == sink_momentum[2]
+            and bool(q200_cases)
+            and tuple(q200_cases[0]["source"]) == source_momentum
+            and tuple(q200_cases[0]["sink"]) == sink_momentum
+            and all(
+                int(case["source"][2]) == int(case["sink"][2])
+                and abs(int(case["source"][2])) == abs(source_momentum[2])
+                and tuple(case["sink"][:2]) == (0, 0)
+                and sum(int(value) ** 2 for value in case["source"][:2])
+                == sum(value**2 for value in source_momentum[:2])
+                for case in q200_cases
+            )
+            and len(q200_transverse_transfers) > 1
+            and int(data.attrs.get("gpd_case_count", 0)) == len(q200_cases)
+            and len(q200_transverse_transfers) == len(q200_cases)
+            and data.attrs.get("gpd_case_coverage") in {"selected_q200_subset", "full_q200_orbit"}
+            and all((-delta_x, -delta_y, pz) in q200_transverse_transfers
+                    for delta_x, delta_y, pz in q200_transverse_transfers)
         )
         if partner_value is None:
-            if source_momentum != sink_momentum:
+            z = np.asarray(data.coords["z"], dtype=float)
+            if z.size > 1 and z[0] < 0.0 and np.allclose(z, -z[::-1], rtol=0.0, atol=1e-12):
+                data = _rephase_measured_gpd(
+                    data,
+                    target_phase=str(context.params["phase_transfer_gpd"]),
+                    delta_momentum_gev=delta_momentum,
+                )
+                data.array.attrs.update(
+                    {
+                        "symmetry": json.dumps({"real": "explicit", "imag": "explicit"}, sort_keys=True),
+                        "gpd_completion_mode": "measured_signed_z",
+                        "hermitian_partner_id": "",
+                    }
+                )
+            elif source_momentum != sink_momentum and not q200_xi_zero_h_e:
                 raise ValueError("non-forward GPD input requires hermitian_partner")
-            data = complete_signed_z(data, conventions["symmetry"])
-            attrs = dict(data.attrs)
-            attrs.update(
-                {
-                    "gpd_completion_mode": "single_flow",
-                    "hermitian_partner_id": "",
-                    "phase_transfer_gpd": str(context.params["phase_transfer_gpd"]),
-                }
-            )
-            data = EnsembleData(
-                data.ensemble,
-                data.resample,
-                [sample for sample in data.values],
-                data.dims,
-                data.coords,
-                attrs=attrs,
-                name=data.name,
-            )
+            else:
+                data = complete_signed_z(data, conventions["symmetry"])
+                completion = "q200_xi_zero_h_e" if q200_xi_zero_h_e else "single_flow"
+                data.array.attrs.update(
+                    {
+                        "gpd_completion_mode": completion,
+                        "hermitian_partner_id": "",
+                        "phase_transfer_gpd": str(context.params["phase_transfer_gpd"]),
+                    }
+                )
         else:
-            partner = load_data(partner_value)
+            partner = bind_sample_error_mode(load_data(partner_value), context.manifest["metadata"])
+            if "gpd" in partner.dims and context.params["gpd_component"] != "all":
+                partner = partner.at("gpd", context.params["gpd_component"])
+                partner.array.attrs["gpd_component"] = context.params["gpd_component"]
+            if "flavor" in partner.dims and context.params["gpd_flavor"] != "all":
+                partner = partner.at("flavor", context.params["gpd_flavor"])
+                partner.array.attrs["gpd_flavor"] = context.params["gpd_flavor"]
             if partner.attrs.get("coord_unit") != "fm":
                 raise ValueError("GPD hermitian_partner coordinates must be in fm")
             partner_source = _momentum_vector(partner, "source_momentum")
@@ -275,19 +383,8 @@ def prepare(context: ToolContext) -> tuple[Any, float]:
                 phase_transfer_gpd=str(context.params["phase_transfer_gpd"]),
                 delta_momentum_gev=delta_momentum,
             )
-            attrs = dict(data.attrs)
-            attrs["hermitian_partner_id"] = (
-                str(partner_value) if isinstance(partner_value, str) else attrs.get("hermitian_partner_id", "")
-            )
-            data = EnsembleData(
-                data.ensemble,
-                data.resample,
-                [sample for sample in data.values],
-                data.dims,
-                data.coords,
-                attrs=attrs,
-                name=data.name,
-            )
+            if isinstance(partner_value, str):
+                data.array.attrs["hermitian_partner_id"] = partner_value
             context.state["fourier_partner_input"] = partner
     else:
         data = complete_signed_z(data, conventions["symmetry"])

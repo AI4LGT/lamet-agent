@@ -166,10 +166,9 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
     lines = [
         "# Extrapolation Stage Report",
         "",
-        ("This stage fits authored lattice-spacing, finite-momentum, chiral, and finite-volume "
-         "bases and publishes the fitted intercept $h_0(x)$. The report calls this the "
-         "continuum/infinite-momentum result; the actual limit is exactly the intercept of "
-         "the selected ansatz, not an additional post-fit physics correction."),
+        ("Fit jobs use authored lattice-spacing, finite-momentum, chiral, and finite-volume "
+         "bases and publish the fitted intercept $h_0(x)$. The reported limit is exactly the "
+         "intercept of the selected ansatz, not an additional post-fit physics correction."),
         "",
         "## Method",
         "",
