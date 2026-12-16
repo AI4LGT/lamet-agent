@@ -12,6 +12,7 @@ from lamet_agent.contract import (
     List,
     Provides,
     Recommends,
+    Source,
     Value,
     stage_job_rules,
 )
@@ -87,10 +88,15 @@ def _time_window(value: dict) -> bool:
 # ruff: disable[E501]
 # fmt: off
 PARAM_RULES = (
-    Recommends("", "analysis_method", physics="Selects whether the job extracts the result with direct nonlinear least-squares or the Lanczos algorithm.", default="lsqfit"),
-    Value("analysis_method", Literal["lsqfit", "lanczos"], physics="'lsqfit' fits authored correlator models with sample-wise nonlinear least-squares; 'lanczos' extracts the spectrum or matrix element through the Lanczos algorithm."),
+    Recommends("", "analysis_method", physics="Selects the primary correlator-analysis output: nonlinear least-squares or Lanczos.", default="lsqfit"),
+    Value("analysis_method", Literal["lsqfit", "lanczos"], physics="'lsqfit' fits authored correlator models; 'lanczos' extracts through the Lanczos algorithm."),
     Recommends("lsqfit", "qda_window", physics="An explicit independent source window is optional.", default=None),
+    Recommends("lsqfit", "decompose_gpd", physics="After the common NonBreit 2pt+3pt/2pt fit, jointly decomposes aligned unpolarized nucleon channels into H and E.", default=None),
+    Value("lsqfit.decompose_gpd", dict, physics="Q200 unpolarized vector H/E conventions: nucleon_mass_lattice and optional flavors, i_phase_correction, amplitude_phase, and he_definition."),
     Recommends("lsqfit", "qda_windows_by_z", physics="Optional static coordinate-specific source windows override qda_window for native TMD axial fits.", default={}),
+    Recommends("lsqfit", "t_energy_source", physics="For ordinary non-forward fits, record the invariant transfer using fitted ground-state energies or pion dispersion. GPD H/E decomposition uses its nucleon-dispersion kinematics consistently for both projection and t.", default="fit"),
+    Value("lsqfit.t_energy_source", Literal["fit", "pion_dispersion"], physics="For ordinary non-forward outputs without decompose_gpd, use fitted ground-state energies at the smallest |z| or pion dispersion with the ensemble pion mass and full initial/final three-momenta."),
+    Recommends("lsqfit", "pt2_windows_non_forward", physics="Optional NonBreit fit candidates with separate initial- and final-state two-point windows; each list item is one paired candidate.", default=[]),
     Recommends("lsqfit", "qda_output", physics="The usual qDA amplitude convention remains the default.", default="ratio"),
     Recommends("lsqfit", "tmd_phase_rotation", physics="Raw axial TMDWF phases are opt-in.", default=False),
     Recommends("lsqfit", "ff_energy_gev", physics="Only the wall-current form factor needs a normalization energy.", default=None),
@@ -132,6 +138,11 @@ PARAM_RULES = (
     Value("lsqfit.pt2_windows.window.tmin", int, physics="The starting Euclidean lattice-time coordinate of the two-point correlator fit; it must be a nonnegative integer.", validator=_nonnegative),
     Depends("lsqfit.pt2_windows.window", "tmax", physics="A two-point fit window requires an upper endpoint."),
     Value("lsqfit.pt2_windows.window.tmax", int, physics="The exclusive ending Euclidean lattice-time coordinate of the two-point correlator fit; it must be a positive integer.", validator=_positive),
+    List("lsqfit.pt2_windows_non_forward", "pair", physics="Each candidate may use independent two-point fit windows for the initial and final momentum states."),
+    Depends("lsqfit.pt2_windows_non_forward.pair", "initial", physics="A NonBreit two-point window pair requires its initial-state fit window."),
+    Value("lsqfit.pt2_windows_non_forward.pair.initial", dict, physics="Initial-state two-point fit window {tmin,tmax}, with an exclusive upper endpoint.", validator=_time_window),
+    Depends("lsqfit.pt2_windows_non_forward.pair", "final", physics="A NonBreit two-point window pair requires its final-state fit window."),
+    Value("lsqfit.pt2_windows_non_forward.pair.final", dict, physics="Final-state two-point fit window {tmin,tmax}, with an exclusive upper endpoint.", validator=_time_window),
     List("lsqfit.pt3_windows", "window", physics="Multiple three-point windows let the candidate scan test insertion-range stability."),
     Depends("lsqfit.pt3_windows.window", "tsep_ls", physics="A three-point window requires the source-sink separations it uses."),
     List("lsqfit.pt3_windows.window.tsep_ls", "tsep", physics="A list is needed because one candidate window may cover several source-sink separations, which must be unique.", validator=_nonempty_unique),
@@ -162,30 +173,62 @@ INPUT_RULES = (
     Depends("correlators.correlator", "json", physics="Each selected record needs the descriptor JSON that contains its data definition."),
     Depends("correlators.correlator", "id", physics="Each selected record needs the ID used to select one correlator definition from that descriptor."),
     Value("correlators.correlator.json", str, physics="The path to a project correlator descriptor JSON document; it must be a string ending in .json.", validator=_json_path),
-    Value("correlators.correlator.id", str, physics="The identifier of one correlator record in the descriptor; it must be a nonempty string.", validator=_nonempty_string),
+    Value("correlators.correlator.id", str, physics="Descriptor record identifier. Q200 accepts packed channels or separate current/flavor/direction records with a projection axis. Selected records share one resample_group.", validator=_nonempty_string),
+    Recommends("", "bootstrap_metadata", default=None, physics="Optional source of exact bootstrap draw indices and their ordered configuration IDs."),
+    Source("bootstrap_metadata", physics="Optional metadata for exact bootstrap draws.", allow_job=False),
 )
 # fmt: on
 # ruff: enable[E501]
 
 
 def check_method_family(context: CheckContext) -> Issue | None:
-    if context.params["analysis_method"] != "lsqfit":
+    params = context.params
+    method = params["analysis_method"]
+    gpd = params.get("decompose_gpd")
+    if method != "lsqfit":
         return None
     try:
-        scope = parse_fit_scope(context.params["fit_scope"])
+        scope = parse_fit_scope(params["fit_scope"])
     except (TypeError, ValueError) as exc:
         return Issue(
             "fit_scope",
             str(exc),
             "The ordered scope pipeline must identify compatible joint and chained likelihoods.",
         )
-    nstate = context.params.get("nstate")
+    nstate = params.get("nstate")
     if isinstance(nstate, dict) and set(nstate) != scope.atom_set:
         return Issue(
             "nstate",
             "keys must match the correlator atoms in fit_scope",
             "Each atom such as 2pt or 3pt_over_2pt needs its own nstate list; joint stage strings are not keys.",
         )
+    if gpd is not None:
+        if not isinstance(gpd, dict):
+            return Issue("decompose_gpd", "must be an object", "Specify the nucleon mass and optional H/E conventions.")
+        flavors = gpd.get("flavors", ["u-d", "u+d"])
+        mass = gpd.get("nucleon_mass_lattice")
+        allowed = {"nucleon_mass_lattice", "flavors", "i_phase_correction", "amplitude_phase", "he_definition"}
+        if (set(gpd) - allowed or type(mass) not in (int, float) or not _positive(mass)
+                or not isinstance(flavors, list) or not flavors or not all(f in ("u-d", "u+d") for f in flavors)
+                or len(set(flavors)) != len(flavors)
+                or gpd.get("he_definition", "lorentz_invariant") not in ("lorentz_invariant", "standard")
+                or any(type(gpd.get(key, False)) is not bool for key in ("i_phase_correction", "amplitude_phase"))):
+            return Issue(
+                "decompose_gpd", "contains invalid H/E options", "Provide a positive mass and valid phases and flavors."
+            )
+        pt3 = params.get("pt3_windows") or []
+        pt2 = params.get("pt2_windows") or []
+        state_windows = params.get("pt2_windows_non_forward") or []
+        tseps = {int(tsep) for window in pt3 for tsep in window["tsep_ls"]}
+        if (params.get("fitting_form") != "NonBreit" or scope.stages != (("2pt", "3pt_over_2pt"),)
+                or set(nstate or {}) != {"2pt", "3pt_over_2pt"} or params.get("model_average")
+                or params.get("component") != "both" or (not pt2 and not state_windows) or not pt3
+                or not tseps):
+            return Issue(
+                "decompose_gpd", "requires NonBreit joint 2pt+3pt_over_2pt candidates with both components",
+                "Supply candidate state counts, prior widths, two-point windows and insertion cuts "
+                "for the available source-sink separations.",
+            )
     return None
 
 
@@ -197,7 +240,7 @@ def check_lsqfit_windows(context: CheckContext) -> Issue | None:
         scope = parse_fit_scope(lsqfit["fit_scope"])
     except (TypeError, ValueError):
         return None
-    if not scope.is_form_factor and lsqfit.get("pt2_windows") == []:
+    if not scope.is_form_factor and lsqfit.get("pt2_windows") == [] and not lsqfit.get("pt2_windows_non_forward"):
         return Issue(
             "pt2_windows", "must contain at least one window", "This scope fits a time-dependent two-point spectrum."
         )
@@ -223,6 +266,19 @@ def check_lsqfit_windows(context: CheckContext) -> Issue | None:
                 "must be an increasing nonnegative integer window",
                 "Every two-point fit window contains physical lattice times.",
             )
+    state_windows = lsqfit.get("pt2_windows_non_forward") or []
+    if state_windows and lsqfit["fitting_form"] != "NonBreit":
+        return Issue(
+            "pt2_windows_non_forward",
+            "is only available for NonBreit fits",
+            "Independent initial- and final-state spectra are part of the non-forward kinematics.",
+        )
+    if state_windows and "2pt" not in scope.atom_set:
+        return Issue(
+            "pt2_windows_non_forward",
+            "requires a 2pt fit atom",
+            "State-specific windows only select the initial and final two-point likelihood data.",
+        )
     for index, window in enumerate(lsqfit.get("pt3_windows") or []):
         tseps = window["tsep_ls"]
         tau_cut = window["tau_cut"]

@@ -57,14 +57,20 @@ def _candidate_attempts(context: ToolContext) -> dict[str, dict[str, Any]]:
         }
         per_z = candidate.get("tune_z_diagnostics")
         if isinstance(per_z, dict):
-            attempt["by_tune_z"] = {
-                str(z_value): {
-                    name: fit[name]
-                    for name in ("Q", "chi2", "dof", "chi2_dof", "logGBF")
-                    if isinstance(fit, dict) and name in fit
-                }
-                for z_value, fit in per_z.items()
-            }
+            attempt["by_tune_z"] = {}
+            for z_value, fits in per_z.items():
+                if fits and all(isinstance(fit, dict) for fit in fits.values()):
+                    attempt["by_tune_z"][str(z_value)] = {
+                        "lane_count": len(fits),
+                        "min_Q": min(float(fit["Q"]) for fit in fits.values()),
+                        "worst_chi2_dof": max(float(fit["chi2_dof"]) for fit in fits.values()),
+                    }
+                else:
+                    attempt["by_tune_z"][str(z_value)] = {
+                        name: fits[name]
+                        for name in ("Q", "chi2", "dof", "chi2_dof", "logGBF")
+                        if isinstance(fits, dict) and name in fits
+                    }
         attempts[candidate_id] = attempt
     return attempts
 
@@ -113,14 +119,10 @@ def run(context: ToolContext, session: LlmSession) -> None:
 
     inspect(context)
     correlators = context.state.get("correlators", {})
-    three_points = [
-        value for value in correlators.values() if value.attrs.get("correlator_type") == "three_point"
-    ]
+    three_points = [value for value in correlators.values() if value.attrs.get("correlator_type") == "three_point"]
     target = str(context.manifest.get("metadata", {}).get("target_observable", "")).lower()
     if context.params["analysis_method"] == "lsqfit" and target in {"ff", "moment"}:
-        two_points = [
-            value for value in correlators.values() if value.attrs.get("correlator_type") == "two_point"
-        ]
+        two_points = [value for value in correlators.values() if value.attrs.get("correlator_type") == "two_point"]
         pt2 = context.params["pt2_windows"][0]
         pt3 = context.params["pt3_windows"][0]
         fit_scope = list(context.params["fit_scope"])
@@ -131,14 +133,8 @@ def run(context: ToolContext, session: LlmSession) -> None:
             attrs = three_point.attrs
             source = json.loads(attrs["source_momentum"])
             sink = json.loads(attrs["sink_momentum"])
-            initial_2pt = next(
-                value for value in two_points
-                if json.loads(value.attrs["sink_momentum"]) == source
-            )
-            final_2pt = next(
-                value for value in two_points
-                if json.loads(value.attrs["sink_momentum"]) == sink
-            )
+            initial_2pt = next(value for value in two_points if json.loads(value.attrs["sink_momentum"]) == source)
+            final_2pt = next(value for value in two_points if json.loads(value.attrs["sink_momentum"]) == sink)
             selected = {"initial": initial_2pt, "three": three_point}
             if final_2pt is not initial_2pt:
                 selected["final"] = final_2pt
@@ -174,9 +170,7 @@ def run(context: ToolContext, session: LlmSession) -> None:
             points.append((x, fitted, diagnostics))
         axis = "Q2" if target == "ff" else "Pz"
         points.sort(key=lambda item: item[0])
-        values = np.column_stack(
-            [np.asarray(point[1].real.values)[:, 0] for point in points]
-        )
+        values = np.column_stack([np.asarray(point[1].real.values)[:, 0] for point in points])
         output = EnsembleData(
             points[0][1].ensemble,
             points[0][1].resample,

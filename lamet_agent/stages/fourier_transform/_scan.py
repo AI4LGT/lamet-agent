@@ -19,6 +19,7 @@ from lamet_agent.plotting import (
     start_plot,
     vline,
 )
+from lamet_agent.stages._reporting import kinematic_series_label
 from lamet_agent.stages.fourier_transform.physics import scan_fourier_transform
 from lamet_agent.stages.fourier_transform._inspection import effective_zmin_fm
 
@@ -71,6 +72,7 @@ def attempt(context: ToolContext) -> dict[str, object]:
             "smoothing_method": context.params["smooth"],
         },
         scan=scan,
+        priors=context.params.get("priors"),
         observable="DA" if target == "tmdwf" else target.upper(),
         phase_transfer_da=da["phase_transfer_da"] if da is not None else False,
         psi1_flavor_class=da["psi1_flavor_class"] if da is not None else "heavy",
@@ -170,6 +172,11 @@ def publish(context: ToolContext, result: dict[str, object]) -> dict[str, object
                 "parameter_mean",
                 "parameter_sdev",
                 "chi2",
+                "sample_error_mode", "mass_gap_prior_gev",
+                "mass_gap_lower_bound_gev",
+                "n_observations",
+                "n_parameters",
+                "data_dof",
                 "dof",
                 "chi2_dof",
                 "Q",
@@ -197,6 +204,11 @@ def publish(context: ToolContext, result: dict[str, object]) -> dict[str, object
                 "fit_success",
                 "fit_parameters",
                 "chi2",
+                "sample_error_mode", "mass_gap_prior_gev",
+                "mass_gap_lower_bound_gev",
+                "n_observations",
+                "n_parameters",
+                "data_dof",
                 "dof",
                 "chi2_dof",
                 "Q",
@@ -219,30 +231,60 @@ def publish(context: ToolContext, result: dict[str, object]) -> dict[str, object
     (context.artifact_directory / "diagnostics" / "ranges.json").write_text(
         json.dumps(range_table, indent=2), encoding="utf-8"
     )
+    source_component = str(scan["source_component"])
+    is_gpd = str(output.attrs.get("target_observable", "")).lower() == "gpd"
+    tail_components = (
+        (("real", "output_re.pdf"), ("imag", "output_im.pdf"))
+        if not is_gpd or source_component == "both"
+        else (("real", "output_re.pdf"),)
+        if source_component == "re"
+        else (("imag", "output_im.pdf"),)
+    )
     artifacts = [
         "output.nc",
         "diagnostics/candidates.json",
         "diagnostics/ranges.json",
         "output_xdep.pdf",
-        "output_re.pdf",
-        "output_im.pdf",
+        *(filename for _, filename in tail_components),
     ]
     sample_error_mode = str(context.manifest["metadata"]["sample_error_mode"])
-    momentum = float(source.attrs["momentum_gev"])
-    pz_label = rf"$P_z={round(momentum, 2):g}\,\mathrm{{GeV}}$"
-    source_component = str(scan["source_component"])
+    source_attrs = {
+        **source.attrs,
+        "target_observable": source.attrs.get(
+            "target_observable", context.manifest["metadata"]["target_observable"]
+        ),
+    }
+    kinematic_label = kinematic_series_label(
+        source_attrs,
+        spacing_fm=getattr(source.ensemble, "a_s", None),
+        fallback=context.job_id,
+    )
+    gpd_component = output.attrs.get("gpd_component")
+    gpd_flavor = output.attrs.get("gpd_flavor")
+    gpd_ylabel = (
+        rf"$\widetilde {gpd_component}^{{{gpd_flavor}}}(x)$"
+        if gpd_component is not None and gpd_flavor is not None
+        else rf"$\widetilde {gpd_component}(x)$"
+        if gpd_component is not None
+        else r"$\widetilde H_\pi(x)$"
+        if str(output.attrs.get("hadron", "")).lower() in {"pion", "pi"}
+        else "quasi GPD"
+    )
+    channel_label = str(context.state.get("fourier_channel_label", ""))
+    plot_title = ", ".join(value for value in (kinematic_label, channel_label) if value)
     if output.attrs["output_component"] == "re":
         source_label = {
-            "re": rf"from $\mathrm{{Re}}\,h$, {pz_label}",
-            "im": rf"from $\mathrm{{Im}}\,h$, {pz_label}",
-            "both": rf"from $\mathrm{{Re}}\,h$ and $\mathrm{{Im}}\,h$, {pz_label}",
+            "re": r"from $\mathrm{Re}\,h$",
+            "im": r"from $\mathrm{Im}\,h$",
+            "both": r"from $\mathrm{Re}\,h$ and $\mathrm{Im}\,h$",
         }[source_component]
+        if not is_gpd:
+            source_label = f"{source_label}, {kinematic_label}"
         component_series = (("real", source_label, 1 if source_component == "im" else 0),)
+    elif is_gpd:
+        component_series = (("real", "Re", 0), ("imag", "Im", 1))
     else:
-        component_series = (
-            ("real", "Re", 0),
-            ("imag", "Im", 1),
-        )
+        component_series = (("real", f"Re, {kinematic_label}", 0), ("imag", f"Im, {kinematic_label}", 1))
     start_plot()
     for data_component, label, color_index in component_series:
         errorband(
@@ -253,8 +295,10 @@ def publish(context: ToolContext, result: dict[str, object]) -> dict[str, object
         )
     configure_plot(
         xlabel=r"$x$",
-        ylabel=r"$\tilde q(x)$",
+        ylabel=gpd_ylabel if is_gpd else r"$\tilde q(x)$",
         legend=True,
+        legend_below=is_gpd,
+        title=plot_title if is_gpd else None,
     )
     save_figure(context.artifact_directory / "output_xdep.pdf")
     extended = selected_candidate["extended"]
@@ -278,26 +322,28 @@ def publish(context: ToolContext, result: dict[str, object]) -> dict[str, object
     extension_lambda = np.asarray(extension_segment.coords["z"], dtype=float) * ioffe_time_scale
     lambda_min = z_min_fm * ioffe_time_scale
     lambda_max = z_max_fm * ioffe_time_scale
-    for component, filename in (("real", "output_re.pdf"), ("imag", "output_im.pdf")):
+    for component, filename in tail_components:
         start_plot()
         errorband(
             input_lambda,
             getattr(input_segment, component).average(sample_error_mode),
             color=series_color(0),
-            label="input",
+            label="input" if is_gpd else f"input, {kinematic_label}",
         )
         errorband(
             extension_lambda,
             getattr(extension_segment, component).average(sample_error_mode),
             color=series_color(1),
-            label="extrapolation",
+            label="extrapolation" if is_gpd else f"extrapolation, {kinematic_label}",
         )
         vline(lambda_min, color="black", linestyle="dashed")
         vline(lambda_max, color="black", linestyle="dashed")
         configure_plot(
-            xlabel=r"$\lambda = zP^z$",
+            xlabel=r"$\lambda=zP^z/(\hbar c)$" if is_gpd else r"$\lambda = zP^z$",
             ylabel=r"Re $h(\lambda)$" if component == "real" else r"Im $h(\lambda)$",
             legend=True,
+            legend_below=is_gpd,
+            title=plot_title if is_gpd else None,
         )
         save_figure(context.artifact_directory / filename)
     summary = {

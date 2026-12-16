@@ -146,6 +146,50 @@ fixed to one; neither `D00_re` nor any `D..._im` is an independent prior.
 NonBreit matrix indices are sink then source; only its spectral parameters
 carry `_i` / `_f` suffixes.
 
+### Q200 GPD decomposition
+
+The Q200 unpolarized vector `H` and `E` path uses the ordinary NonBreit
+`lsqfit` candidate scan and posterior. Set the `decompose_gpd` fit option;
+this retains the projected matrix-element samples and adds
+the H/E decomposition after candidate selection.
+
+For nonforward initial and final momenta, `pt2_windows_non_forward` is an
+optional list of paired candidates in the correlator fit settings. Each pair contains
+`initial` and `final` `{tmin,tmax}` windows. A nonempty list replaces the
+shared `pt2_windows` candidates for this job. Candidate
+tuning uses the configured `tune_z_values`; the selected candidate is then
+fit over the full measured z grid. All lanes combined into one H/E result
+must carry the same resampling identity so corresponding samples remain
+aligned.
+
+```json
+{
+  "analysis_method": "lsqfit",
+  "fitting_form": "NonBreit",
+  "fit_scope": ["2pt+3pt_over_2pt"],
+  "component": "both",
+  "pt2_windows": [{"tmin": 3, "tmax": 11}],
+  "pt2_windows_non_forward": [{
+    "initial": {"tmin": 3, "tmax": 11},
+    "final": {"tmin": 4, "tmax": 11}
+  }],
+  "pt3_windows": [{"tsep_ls": [10], "tau_cut": 2}],
+  "tune_z_values": [0, 2, 4],
+  "decompose_gpd": {
+    "nucleon_mass_lattice": 0.5,
+    "flavors": ["u-d"],
+    "i_phase_correction": true,
+    "amplitude_phase": false,
+    "he_definition": "lorentz_invariant"
+  }
+}
+```
+
+The H/E decomposition needs both real and imaginary matrix-element components
+and the full Q200 projector/current basis. The shared fit controls, authored
+priors, candidate ranking, and per-sample fit diagnostics remain those of
+the ordinary correlator workflow.
+
 ### Feynman–Hellmann (`FH`)
 
 `FH` uses `Breit`. Add these names to its shared spectral block:
@@ -563,11 +607,11 @@ Source: `_fit_factor_result` in
 
 ## Fourier tails
 
-Named Fourier-tail `priors` became Python-only after PR #31. The current
-manifest does not accept this field. Pass the mapping through the lower-level Python
-functions `scan_fourier_transform(..., priors=...)` or
-`fit_tail_parameters(..., priors=...)`. Manifest jobs still control
-posterior-derived widths through `scheme_scan.posterior_prior_error_scale`.
+Named Fourier-tail `priors` are accepted in asymptotic-analysis manifest defaults
+or jobs, and pass through to `scan_fourier_transform(..., priors=...)` and
+`fit_tail_parameters(..., priors=...)`. They override named base tail parameters;
+manifest jobs still control posterior-derived widths through
+`scheme_scan.posterior_prior_error_scale`.
 [Fourier manifest contract](../lamet_agent/stages/fourier_transform/contract.py),
 [post-#31 change](https://github.com/AI4LGT/lamet-agent/commit/08a362f900ab3393a6a8c42c43cffae5d0d8b8da).
 
@@ -589,8 +633,39 @@ Here, "nucleon family" means input hadron `nucleon`, `proton`, `lambda`, or `xi0
 | DA | `(light, heavy)` | `full` | `A2`, `phi2` |
 | DA | `(heavy, light)` | `full` | `A1`, `phi1` |
 | GPD | `pion` | `sea` | `A2`, `phi2`, `At2`, `phit2` |
-| GPD | `pion` | `valence`, `singlet`, `full` | `A1`, `phi1`, `A3`, `phi3`, `A2`, `phi2`, `At2`, `phit2` |
+| GPD | `pion`, real unpolarized channel at $\xi=0$ | `valence` | `A2`, `A1`, `phi1` |
+| GPD | `pion`, remaining channels | `valence`, `singlet`, `full` | `A1`, `phi1`, `A3`, `phi3`, `A2`, `phi2`, `At2`, `phit2` |
 | GPD | Nucleon family | `sea`, `valence`, `singlet`, `full` | `A2`, `phi2`, `At2`, `phit2` |
+
+For the zero-skewness pion example, each transfer uses its own fitted tail
+amplitudes and the longitudinal $\bar P_z=(p_i^z+p_f^z)/2$. Its authored
+windows now start at 0.52 fm and use a 0.68 fm upper boundary to satisfy the
+default 0.5 fm effective minimum. The optional `gpd_min_zmin_fm` overrides
+that lower bound for GPD tail fits only. Backus–Gilbert has no tail fit. Each NonBreit `pt2_windows_non_forward` entry
+pairs an initial and a final half-open time window in lattice units.
+The example sets `t_energy_source="pion_dispersion"` to label $Q^2=-t$ with
+$E_{i,f}=\sqrt{m_\pi^2+|\mathbf{p}_{i,f}|^2}$. This choice affects the transfer
+metadata and plots. The matrix-element fit still uses its own fitted energies.
+
+Three NonBreit jobs are calibrated against the supplied pion bare matrix
+elements. All use two states, `tau_cut=4`, source-sink separations 9, 12 and
+15, and `sample_prior_mode="original"`. The first fit is joint. The other two
+transfer each replica's two-point posterior to the ratio fit.
+
+| Transfer ID | Initial / final windows | Widths of $\log E_0$ / $\log\Delta E_1$ (both legs) | `O00_re` | `O10_re` |
+| --- | --- | --- | --- | --- |
+| `qx0qy-1qz-1` | [9,20) / [10,20) | 0.20 / 0.40 | `0(0.5)` | `0(0.5)` |
+| `qx0qy-2qz-1` | [8,18) / [10,18) | 0.10 / 0.25 | `0.3(1.0)` | `0(0.5)` |
+| `qx0qy-2qz-2` | [8,16) / [10,18) | 0.02 / 0.30 | `0.3(1.0)` | `0(0.1)` |
+
+All three use `0(0.5)` for `O01_re` and `O11_re`. The narrower energy
+priors constrain the dispersion-centered two-point spectrum, especially at
+the highest transfer. Vary them when assessing prior dependence.
+
+These priors apply at every measured separation of the corresponding job.
+The fit returns the ratio normalization $O_{00}/(2\sqrt{E_i E_f})$ with
+the fitted overlap sign. Agreement with this reference tests reproduction;
+it is not an independent determination of the fit uncertainty.
 
 Build the complete prior list from the selected row using these rules:
 
@@ -618,24 +693,36 @@ names in `priors`; positional internal names such as `u0` are not input keys.
 settings/provenance that select the model, not fitted prior parameters.
 
 The first-pass defaults are: first amplitude 1, remaining amplitudes 0.1,
-phases 0, `Lambda=max(0.5-Lambda0_gev, 0.05)`, and CG `n=0.5`. "First" follows
-the order in the table, with NLA suffixes appended afterward. Every initial
-standard deviation is 3 in the internal coordinate.
+phases 0, and CG `n=0.5`. "First" follows the order in the table, with NLA
+suffixes appended afterward. Those parameters retain width 3 in their bounded
+internal coordinates.
 
-For example, `"Lambda": "0.6(0.2)"` gives the existing
-internal log-Lambda parameter a mean of log(0.6) and width 0.2. Lambda is the
-fitted GeV decay scale before adding `scheme_scan.Lambda0_gev`. This is not a
-Gaussian width of 0.2 GeV on Lambda. Amplitudes, phases and the CG power use
-their existing bounded coordinate maps. Explicit means must lie strictly
-inside those bounds (amplitudes: -20 to 20; phases: -pi to pi; Lambda: positive;
+The physical mass gap is `m_gap = Lambda + Lambda0_gev`. Its default prior is
+Gaussian, `0.5 +/- 0.3 GeV`, restricted to `m_gap > 0 GeV` by the numerical
+optimizer's lower bound. The quoted center and width specify the Gaussian
+penalty before restricting its domain; they are not the moments of the
+truncated distribution. The optimizer fits this gap directly in GeV, so the
+width is not a log-coordinate width. The residual start is
+`Lambda = 0.5 - Lambda0_gev`, which may be negative for a large offset; only
+the total gap must be positive. Returned fit records store the total gap in
+`Lambda`, as before, for use by the extension code.
+
+Python overrides retain the residual `Lambda` convention. For example,
+`priors={"Lambda": "0.6(0.2)"}` with `Lambda0_gev=0.1` gives a physical
+mass-gap prior `0.7 +/- 0.2 GeV`. Its mean must be strictly positive after
+adding the offset. Amplitudes, phases and the CG power retain their existing
+bounded coordinate maps and internal-coordinate widths. Explicit means must
+lie strictly inside their bounds (amplitudes: -20 to 20; phases: -pi to pi;
 CG n: 0 to 4), and are rejected instead of being silently clipped.
-Unspecified first-pass widths remain
-3 in those internal coordinates.
 
 In the Python scan, overrides apply during range selection and every
-subsequent model fit. The scan's `prior_widths` setting controls the subsequent
-posterior-derived widths. Diagnostics expose the input convention,
-`base_fit_priors` before posterior transfer, and the final `fit_priors`.
+subsequent model fit. The scan's `prior_widths` setting controls the
+posterior-derived widths for parameters other than the mass gap. The gap
+keeps its original physical Gaussian prior in both passes and every replica;
+it is not recentered or rescaled from a posterior. Diagnostics expose
+`mass_gap_prior_gev`, `mass_gap_lower_bound_gev`, `base_fit_priors` before
+posterior transfer, and final `fit_priors`. Its `u` entry is in GeV; other
+`u` entries are in bounded internal coordinates.
 
 Source: `_tail_family`, `_tail_parameter_names`, `_tail_bounds`, and
 `_scan_tail_priors` in
@@ -720,3 +807,22 @@ Source: `_dispersion_model` and `_dispersion_lines` in
 | Extrapolation `operation="systematics_budget"` | None; it combines completed results without a fit. |
 | Matching, for all matching kernels | None; kernel options belong in `kernel_parameters`. |
 | Review | None. |
+
+## Fourier fit weighting and tail damping
+
+Fourier preparation reads `metadata.sample_error_mode` from the active manifest
+and rejects conflicting input attributes. The low-level tail fitter requires
+an explicit `attrs.sample_error_mode`; it no longer silently assumes covariance.
+The pion PDF manifests `pion_pdf_gi_manifest.json`,
+`pion_pdf_cg_manifest.json`, and `pion_pdf_cg_3to3_manifest.json` select
+`variance` (diagonal errors); `pion_pdf_cg_lanczos_manifest.json` selects
+`covariance`. Each fit diagnostic records the actual weighting mode. Standalone
+validation scripts must compare saved configuration with the selected manifest
+before reusing checkpoints.
+
+The positive total-gap prior, by default 0.5 +/- 0.3 GeV, damps the asymptotic
+oscillation envelope. It does not remove physical phases or guarantee a
+monotonic matrix element. No monotonic range search is required; retain the
+0.5 fm effective minimum, strict observation surplus, and Q/logGBF selection.
+The direct/tapered TMD workflow has no mass-gap fit; bare-TMDPDF tail checks
+are separate diagnostics, not validation of a production TMD tail model.

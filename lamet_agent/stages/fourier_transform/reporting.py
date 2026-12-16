@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
-from numbers import Real
 from pathlib import Path
 
 from lamet_agent.stages._reporting import (
@@ -13,30 +11,11 @@ from lamet_agent.stages._reporting import (
     describe_grid,
     figure_lines,
     format_value,
+    kinematic_series_label,
     output_attrs,
     stage_overlay_lines,
     write_report,
 )
-
-
-def _momentum_series_label(record: StageReportRecord) -> str | None:
-    value = output_attrs(record).get("momentum_gev")
-    if isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(float(value)):
-        return rf"$P_z={round(float(value), 2):g}\,\mathrm{{GeV}}$"
-    return None
-
-
-def _spacing_series_label(record: StageReportRecord) -> str | None:
-    ensemble = getattr(record.output, "ensemble", None)
-    spacing = getattr(ensemble, "a_s", None)
-    if (
-        isinstance(spacing, Real)
-        and not isinstance(spacing, bool)
-        and math.isfinite(float(spacing))
-        and float(spacing) > 0
-    ):
-        return rf"$a={float(spacing):.4g}\,\mathrm{{fm}}$"
-    return None
 
 
 def _variation_series_label(record: StageReportRecord) -> str | None:
@@ -51,11 +30,15 @@ def _variation_series_label(record: StageReportRecord) -> str | None:
 
 
 def _combined_series_label(record: StageReportRecord) -> str:
+    attrs = output_attrs(record)
     parts = [
         label
         for label in (
-            _momentum_series_label(record),
-            _spacing_series_label(record),
+            kinematic_series_label(
+                attrs,
+                spacing_fm=getattr(getattr(record.output, "ensemble", None), "a_s", None),
+                fallback="",
+            ),
             _variation_series_label(record),
         )
         if label
@@ -65,16 +48,26 @@ def _combined_series_label(record: StageReportRecord) -> str:
 
 _TAIL_FORMULA = r"""
 The fitted long-distance branch is used only away from the origin and is
-connected to the measured/interpolated branch before the transform.  For the
+connected to the measured/interpolated branch before the transform.
+The total physical mass gap has default prior 0.5 +/- 0.3 GeV and is strictly
+positive. Its exponential envelope automatically damps long-distance
+oscillation amplitudes; it does not eliminate oscillatory phases or guarantee
+pointwise monotonicity. No monotonic-range or matrix-element positivity filter
+is required. The default minimum effective onset is 0.5 fm. GPD tail fits use
+the configured `gpd_min_zmin_fm`. Candidate windows require
+N_observations > N_parameters, followed by the Q/logGBF selection rule.
+
+For the
 selected observable/hadron channel, the GI/CG LA/NLA ansatz is
 
 $$
 h(z)=\left[A_2e^{i\phi_2\operatorname{sgn}z}
 +\frac{A'_2e^{i\phi'_2\operatorname{sgn}z}}{|z|}\right]
-e^{-\Lambda |z|/(\hbar c)},
+e^{-(\Lambda+\Lambda_0)|z|/(\hbar c)},
 $$
 
-where the primed term is omitted at LA.  The CG family divides the selected
+where the primed term is omitted at LA and $\Lambda_0$ is the authored
+`Lambda0_gev` offset. The CG family divides the selected
 base family by the fitted power $(|z|/1\,\mathrm{fm})^n$.  The algebraic
 coordinate is therefore the numerical input coordinate in fm; only momentum
 phases and the exponential decay use $\hbar c$.  The
@@ -86,15 +79,17 @@ channel-specific base structures are:
 * DA: two ordered meson endpoints, with pion-only isospin constraints;
 * GPD: the hadron-dependent non-forward endpoint structures.
 
-The pion valence-PDF branch uses its dedicated two-endpoint form
+For the real unpolarized pion valence GPD at $\xi=0$, the initial and final
+longitudinal frequencies coincide. Each transfer has its own fitted amplitudes
+and phase. This channel and the pion valence PDF use the same two-endpoint form
 
 $$
 h(z)=\left[A_2+2A_1\cos\left(\phi_1-\frac{P_z|z|}{\hbar c}\right)
  +\frac{1}{|z|}\left(A'_2+2A'_1\cos\left(\phi'_1-\frac{P_z|z|}{\hbar c}\right)\right)\right]
-e^{-\Lambda |z|/(\hbar c)},
+e^{-(\Lambda+\Lambda_0)|z|/(\hbar c)},
 $$
 
-with the CG power applied afterward.  GPD tails use the endpoint structures
+with the CG power applied afterward. Other GPD tails use the endpoint structures
 selected by the hadron and the paired-flow convention.  Thus the parameter
 names are model- and observable-dependent; short-distance data are never
 replaced by the asymptotic ansatz.
@@ -200,6 +195,84 @@ def _range_records(record: StageReportRecord) -> list[dict[str, object]]:
 
 
 def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_directory: Path) -> Path:
+    return write_report(artifact_directory, _report_lines(records, artifact_directory))
+
+
+def _report_lines(records: tuple[StageReportRecord, ...], artifact_directory: Path) -> list[str]:
+    bg_records = tuple(record for record in records if record.params.get("method") == "backus_gilbert")
+    if bg_records:
+        ordinary_records = tuple(record for record in records if record.params.get("method") != "backus_gilbert")
+        if ordinary_records:
+            lines = _report_lines(ordinary_records, artifact_directory)
+            lines.extend(["", "## Backus-Gilbert Jobs", ""])
+        else:
+            lines = [
+                "# Fourier Transform Stage Report",
+                "",
+                "Backus-Gilbert jobs reconstruct directly from measured coordinate-space samples. The Ioffe phase is "
+                "dimensionless, nu = Pz[GeV] z[fm] / hbarc; the input momentum and coordinate provenance are retained. "
+                "BG already produces the quasi-distribution; it is not followed by a second Fourier transform or a "
+                "tail extrapolation. Matching, when requested, is a separate downstream stage.",
+                "For each target x, the implementation forms separate cosine and sine coefficients. For "
+                "$K\\in\\{\\cos,\\sin\\}$, $u_i^K=\\int_0^{x_c}K(\\nu_i y)dy$, "
+                "$M_{ij}^K(x_b)=\\int_0^{x_c}(y-x_b)^2K(\\nu_i y)K(\\nu_j y)dy$, and "
+                "$a^K(x_b)=[M^K(x_b)+\\rho I]^{-1}u^K/[(u^K)^T[M^K(x_b)+\\rho I]^{-1}u^K]$. "
+                "The coefficients are linearly interpolated on the implementation's $\\Delta x=0.01$ grid. "
+                "The output is $q_{BG}(x)=\\frac12\\sum_i[a_i^{\\cos}(|x|)\\,\\mathrm{Re}h(z_i) "
+                "+ s_x s_{\\rm im} a_i^{\\sin}(|x|)\\,\\mathrm{Im}h(z_i)]$, where "
+                "$\\nu_i=P_z z_i/(\\hbar c)$, $s_{\\rm im}$ is `input_imag_sign`, and "
+                "$s_x=+1$ for $x<0$ and $-1$ for $x\\ge0$.",
+                "",
+            ]
+        lines.extend(
+            [
+                "| job | $Q^2$ [GeV$^2$] | $\\xi$ | $a$ [fm] | method | $P_z$ [GeV] | "
+                "$z_{\\max}$ requested / used [$a$] | $x_c$ | $\\rho$ | x points | z points | "
+                "mean resolution spread | max resolution spread |",
+                "|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+            ]
+        )
+        for record in bg_records:
+            attrs = output_attrs(record)
+            diagnostics = record.summary.get("diagnostics", {})
+            is_gpd = str(attrs.get("target_observable", "")).lower() == "gpd"
+            q2_value = -float(attrs["t_gev2"]) if is_gpd and attrs.get("t_gev2") is not None else None
+            q2 = format_value(0.0 if q2_value == 0.0 else q2_value) if q2_value is not None else "n/a"
+            xi = (
+                "undefined"
+                if is_gpd and attrs.get("momentum_gev") == 0.0
+                else format_value(attrs.get("xi")) if is_gpd else "n/a"
+            )
+            lines.append(
+                f"| `{record.job_id}` | {q2} | {xi} | {format_value(record.output.ensemble.a_s)} | "
+                f"`{attrs.get('fourier_strategy')}` | "
+                f"{format_value(attrs.get('momentum_gev'))} | "
+                f"{format_value(diagnostics.get('zmax_lattice'))} / "
+                f"{format_value(diagnostics.get('zmax_effective_lattice'))} | "
+                f"{format_value(record.params.get('xc_bg'))} | {format_value(record.params.get('rho'))} | "
+                f"{format_value(diagnostics.get('n_x'))} | "
+                f"{format_value(diagnostics.get('n_z'))} | "
+                f"{format_value(diagnostics.get('resolution_spread_mean'))} | "
+                f"{format_value(diagnostics.get('resolution_spread_max'))} |"
+            )
+        lines.extend(
+            [
+                "",
+                "Interpolation at the support boundary can mix a computed coefficient row with the zero row "
+                "from the Q200 reference and reduce the response. Resolution spreads summarize the sine channel "
+                "at the computed nodes using the unregularized penalty moments and regularized coefficients.",
+                "",
+                "## Artifacts",
+                "",
+                "| job | artifact |",
+                "|---|---|",
+            ]
+        )
+        for record in bg_records:
+            lines.extend(artifact_rows(record, artifact_directory))
+        for record in bg_records:
+            lines.extend(["", f"## `{record.job_id}`", "", *figure_lines(record, artifact_directory)])
+        return lines
     if any(record.params.get("strategy") == "tmd" for record in records):
         lines = [
             "# TMD Fourier Transform Stage Report",
@@ -209,7 +282,8 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
             "requires both fitted input channels. The PDF "
             "uses x and a linear taper. The longitudinal physical displacement includes the off-axis "
             "direction; the ensemble lattice spacing is unchanged. Each statistical replica is transformed "
-            "without resampling. Flavor normalization is applied by matching.",
+            "without resampling. Flavor normalization is applied by matching. These direct/tapered "
+            "transforms do not fit a mass gap and do not implement prior-damped tail extrapolation.",
             "",
             "| job | observable | bT [fm] | P [GeV] | method | projection | sector | samples |",
             "|---|---|---:|---:|---|---|---|---:|",
@@ -227,7 +301,7 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
         lines.extend(["", "## Artifacts", "", "| job | artifact |", "|---|---|"])
         for record in records:
             lines.extend(artifact_rows(record, artifact_directory))
-        return write_report(artifact_directory, lines)
+        return lines
     lines = [
         "# Fourier Transform Stage Report",
         "",
@@ -242,6 +316,9 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
         "### Fourier Transform and Projection",
         "",
         _TRANSFORM_FORMULA,
+        "",
+        "The fitted sample_error_mode is recorded in each candidate diagnostic; "
+        "variance uses diagonal weights and covariance retains correlations.",
         "",
         "## Job Summary",
         "",
@@ -264,23 +341,20 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
             f"{format_value(diagnostics.get('selected_Q'))} | {format_value(diagnostics.get('selected_chi2_dof'))} | "
             f"{format_value(getattr(record.output, 'n_sample', None))} |"
         )
+    is_gpd = any(str(output_attrs(record).get("target_observable", "")).lower() == "gpd" for record in records)
+    gpd_overview_ylabel = {
+        "real": "quasi GPD (real)" if is_gpd else r"$\mathrm{Re}\,\tilde q(x)$",
+        "imag": "quasi GPD (imaginary)" if is_gpd else r"$\mathrm{Im}\,\tilde q(x)$",
+    }
     lines.extend(
         [
             "",
             "## Stage Overview",
             "",
             *stage_overlay_lines(
-                records,
-                artifact_directory,
-                coordinate="x",
-                stem="fourier_overview",
-                xlabel=r"$x$",
-                ylabel={
-                    "real": r"$\mathrm{Re}\,\tilde q(x)$",
-                    "imag": r"$\mathrm{Im}\,\tilde q(x)$",
-                },
-                band=True,
-                series_label=_combined_series_label,
+                records, artifact_directory, coordinate="x", stem="fourier_overview", xlabel=r"$x$",
+                ylabel=gpd_overview_ylabel, band=True, series_label=_combined_series_label,
+                legend_below=True, separate_zero_transfer=True,
             ),
         ]
     )
@@ -306,6 +380,9 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
         params = record.params
         scan = params["scheme_scan"]
         attrs = dict(output_attrs(record))
+        q2_value = -float(attrs["t_gev2"]) if attrs.get("t_gev2") is not None else None
+        q2_text = format_value(0.0 if q2_value == 0.0 else q2_value) if q2_value is not None else "n/a"
+        xi_text = "undefined" if attrs.get("momentum_gev") == 0.0 else format_value(attrs.get("xi"))
         diagnostics = record.summary.get("diagnostics", {})
         candidates = _candidate_records(record)
         ranges = _range_records(record)
@@ -340,7 +417,10 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
         fallback_notice = (
             [
                 "",
-                "ATTENTION: no center model passed `q_min` after the allowed recommendation attempts; "
+                "ATTENTION: at least one GPD channel did not reach `q_min` on the authored ranges; "
+                "see diagnostics/channels.json for the selected fit in each channel."
+                if diagnostics.get("channel_count")
+                else "ATTENTION: no center model passed `q_min` after the allowed recommendation attempts; "
                 "the numerically valid maximum-Q result was published anyway.",
             ]
             if diagnostics.get("fallback_no_q_passing")
@@ -378,15 +458,24 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
                         f"{format_value(attrs.get('initial_momentum_gev'))} / "
                         f"{format_value(attrs.get('final_momentum_gev'))} / "
                         f"{format_value(attrs.get('delta_momentum_gev'))} |",
-                        f"| GPD xi / t | {format_value(attrs.get('xi'))} / {format_value(attrs.get('t_gev2'))} GeV^2 |",
+                        f"| GPD $Q^2=-t$ [GeV$^2$] | {q2_text} |",
+                        f"| GPD $\\xi$ | {xi_text} |",
+                        f"| GPD $t$ [GeV$^2$] | {format_value(attrs.get('t_gev2'))} |",
                         "| GPD phase transfer / completion | "
                         f"`{attrs.get('phase_transfer_gpd', 'n/a')}` / "
                         f"`{attrs.get('gpd_completion_mode', 'n/a')}` |",
+                        "| GPD case coverage | "
+                        f"`{attrs.get('gpd_case_coverage', 'n/a')}`; "
+                        f"{attrs.get('gpd_case_count', 'n/a')} cases |",
                     ]
                     if str(attrs.get("target_observable", "")).lower() == "gpd"
                     else []
                 ),
                 f"| x grid | {describe_grid(record.output.coords['x'], symbol='x')} |",
+                *(
+                    [f"| GPD minimum tail onset [fm] | {format_value(params['gpd_min_zmin_fm'])} |"]
+                    if "gpd_min_zmin_fm" in params else []
+                ),
                 f"| candidate $z_{{\\min}}$ [fm] | {format_value(params['zmin_fm'])} |",
                 f"| candidate $z_{{\\max}}$ [fm] | {format_value(params['zmax_fm'])} |",
                 f"| extension [fm] | {format_value(params['zmax_ext_fm'])} |",
@@ -460,7 +549,8 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
                 ),
                 (
                     "| `phase_transfer_gpd`, `gpd_completion_mode` | GPD endpoint convention and "
-                    "whether an exchanged-flow Hermitian partner completed signed z. |"
+                    "how signed z was completed: measured data, an exchanged-flow partner, or the "
+                    "Q200 unpolarized H/E zero-skewness relation. |"
                 ),
                 (
                     "| `zmax_ext_fm` | Maximum physical separation of the finite transform, "
@@ -482,4 +572,4 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
                 *artifact_rows(record, artifact_directory),
             ]
         )
-    return write_report(artifact_directory, lines)
+    return lines

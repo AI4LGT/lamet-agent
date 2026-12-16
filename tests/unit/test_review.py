@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from lamet_agent.agent import ToolContext
 from lamet_agent.data import EnsembleData, EnsembleInfo
@@ -17,9 +18,10 @@ from lamet_agent.stages.review.tools.read_papers import run as read_papers
 from lamet_agent.stages.review.tools.write_review import run as write_review
 
 
-def test_review_collects_preceding_stage_reports_only(tmp_path: Path) -> None:
+@pytest.mark.parametrize("first", [1, 3])
+def test_review_collects_preceding_stage_reports_only(tmp_path: Path, first: int) -> None:
     artifact_base = tmp_path / "runs"
-    source_directory = artifact_base / "01_correlator_analysis" / "ca"
+    source_directory = artifact_base / f"{first:02d}_correlator_analysis" / "ca"
     source_directory.mkdir(parents=True)
     (source_directory.parent / "report.md").write_text("# Correlator stage\n", encoding="utf-8")
     terminal = {
@@ -34,7 +36,7 @@ def test_review_collects_preceding_stage_reports_only(tmp_path: Path) -> None:
     variation_directory.mkdir()
     missing_directory = source_directory.parent / "ca__no_job_report"
     missing_directory.mkdir()
-    review_directory = artifact_base / "02_review" / "review"
+    review_directory = artifact_base / f"{first + 1:02d}_review" / "review"
     review_directory.mkdir(parents=True)
     manifest = {
         "metadata": {"run_id": "review", "target_observable": "pdf", "parton": "quark"},
@@ -49,6 +51,8 @@ def test_review_collects_preceding_stage_reports_only(tmp_path: Path) -> None:
             "review": {"jobs": [{"id": "review", "inputs": {"results": ["ca"]}}]},
         },
     }
+    if first != 1:
+        manifest["metadata"]["first_stage_index"] = first
     ensemble = EnsembleInfo("HISQ", "HISQa060_X", 0.06, 0.06, 48, 64, 0.3)
     data = EnsembleData(
         ensemble,
@@ -85,7 +89,9 @@ def test_review_collects_preceding_stage_reports_only(tmp_path: Path) -> None:
     assert bundle["stage_reports"][0]["text"] == "# Correlator stage\n"
     assert "job_reports" not in bundle
     assert bundle["review_summaries"]["ca"]["result"] == "matrix_element"
-    assert bundle["stage_reports"][0]["path"] == "../../01_correlator_analysis/report.md"
+    assert bundle["stage_reports"][0]["path"] == f"../../{first:02d}_correlator_analysis/report.md"
+    assert bundle["jobs"]["ca"]["stage_index"] == first
+    assert bundle["jobs"]["ca__fit_high"]["artifact_directory"] == f"../../{first:02d}_correlator_analysis/ca__fit_high"
     assert bundle["results"][0]["job_id"] == "ca"
     assert bundle["results"][0]["ensemble"] == ensemble._asdict()
 
@@ -349,13 +355,13 @@ def test_review_consistency_ignores_denominator_momentum_but_checks_ensemble(tmp
                     "job_id": "ca_p4",
                     "stage_id": "correlator_analysis",
                     "ensemble": ensemble,
-                    "attrs": {"momentum_gev": 1.72},
+                    "attrs": {"momentum_gev": 1.72, "xi": 0.2},
                 },
                 {
                     "job_id": "rn_p4",
                     "stage_id": "renormalization",
                     "ensemble": ensemble,
-                    "attrs": {"momentum_gev": 1.72},
+                    "attrs": {"momentum_gev": 1.72, "xi": 0.25},
                 },
             ],
             "review_bundle": {
@@ -375,7 +381,25 @@ def test_review_consistency_ignores_denominator_momentum_but_checks_ensemble(tmp
 
     check_consistency(context)
 
-    assert context.state["consistency"]["findings"] == []
+    assert [
+        (finding["field"], finding["status"])
+        for finding in context.state["consistency"]["findings"]
+        if finding["field"] == "xi"
+    ] == [("xi", "warning")]
+
+    jobs = context.state["review_bundle"]["jobs"]
+    jobs["ft"] = {"stage_id": "fourier_transform", "inputs": {"hermitian_partner": "rn_p4"}}
+    results = context.state["result_summary"]
+    results[-1]["attrs"].update(initial_momentum_gev=2.15, final_momentum_gev=1.29)
+    results.append({
+        "job_id": "ft", "stage_id": "fourier_transform", "ensemble": ensemble,
+        "attrs": {"momentum_gev": 1.72, "initial_momentum_gev": 1.29, "final_momentum_gev": 2.15, "xi": -0.25},
+    })
+    for xi, expected in ((-0.25, []), (0.25, ["xi"])):
+        results[-1]["attrs"]["xi"] = xi
+        check_consistency(context)
+        findings = context.state["consistency"]["findings"]
+        assert [item["field"] for item in findings if item["consumer_job"] == "ft"] == expected
 
 
 def test_review_renderer_uses_chinese_headings_and_selected_references(tmp_path: Path) -> None:

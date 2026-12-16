@@ -139,6 +139,23 @@ def _build_matrix(
 ) -> np.ndarray:
     from scipy.integrate import quad_vec
 
+    controls = {
+        "momentum_gev": momentum_gev,
+        "scale_gev": mu,
+        "eps": eps,
+        "epsilon2": epsilon2,
+        "quad_epsabs": quad_epsabs,
+        "quad_epsrel": quad_epsrel,
+    }
+    for name, value in controls.items():
+        if not np.isfinite(value) or value <= 0.0:
+            raise ValueError(f"{name} must be finite and positive")
+    if not np.isfinite(skewness) or not np.isfinite(hierarchy_ratio):
+        raise ValueError("skewness and hierarchy_ratio must be finite")
+    coupling = _alphas_nloop(mu)
+    if not np.isfinite(coupling) or coupling <= 0.0:
+        raise ValueError("scale_gev is outside the supported perturbative coupling domain")
+
     x_grid, y_grid = np.asarray(x_out, dtype=float), np.asarray(x_in, dtype=float)
     if x_grid.ndim != 1 or y_grid.ndim != 1 or x_grid.size == 0 or y_grid.size < 2:
         raise ValueError("nonempty one-dimensional grids and at least two input points are required")
@@ -205,23 +222,8 @@ def kernel(
     quad_epsabs: float = 1e-8,
     quad_epsrel: float = 1e-6,
 ) -> np.ndarray:
-    controls = {
-        "momentum_gev": momentum_gev,
-        "scale_gev": scale_gev,
-        "zs_fm": zs_fm,
-        "eps": eps,
-        "epsilon2": epsilon2,
-        "quad_epsabs": quad_epsabs,
-        "quad_epsrel": quad_epsrel,
-    }
-    for name, value in controls.items():
-        if not np.isfinite(value) or value <= 0.0:
-            raise ValueError(f"{name} must be finite and positive")
-    if not np.isfinite(skewness) or not np.isfinite(hierarchy_ratio):
-        raise ValueError("skewness and hierarchy_ratio must be finite")
-    coupling = _alphas_nloop(float(scale_gev))
-    if not np.isfinite(coupling) or coupling <= 0.0:
-        raise ValueError("scale_gev is outside the supported perturbative coupling domain")
+    if not np.isfinite(zs_fm) or zs_fm <= 0.0:
+        raise ValueError("zs_fm must be finite and positive")
     zspz = float(zs_fm) * float(momentum_gev) / GEV_FM
     return _build_matrix(
         x_out,

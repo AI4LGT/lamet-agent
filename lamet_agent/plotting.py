@@ -331,6 +331,7 @@ def configure_plot(
     ylim: tuple[float, float] | None = None,
     legend: bool = False,
     legend_loc: str | None = None,
+    legend_below: bool = False,
     title: str | None = None,
 ) -> None:
     """Apply the supported labels, limits, and optional standard legend."""
@@ -345,7 +346,9 @@ def configure_plot(
         axis.set_title(title, **_FONT_SIZE)
     if legend:
         settings = dict(_LEGEND_SETTINGS)
-        if legend_loc is not None:
+        if legend_below:
+            settings.update(fontsize=10, loc="upper center", bbox_to_anchor=(0.5, -0.23), ncols=2)
+        elif legend_loc is not None:
             settings["loc"] = legend_loc
         axis.legend(**settings)
 

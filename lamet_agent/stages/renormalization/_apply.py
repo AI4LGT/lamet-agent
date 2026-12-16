@@ -119,6 +119,8 @@ def run(context: ToolContext) -> dict[str, object]:
         raise ValueError("target must be one source")
     params = context.params
     strategy = params["strategy"]
+    if strategy == "external_denominator":
+        strategy = "external_factor"
     scheme = params["scheme"]
     normalize_inputs = bool(params["normalization"])
     sample_error_mode = str(context.manifest["metadata"]["sample_error_mode"])
@@ -287,6 +289,69 @@ def run(context: ToolContext) -> dict[str, object]:
             "zR_input_range_fm": [float(z_factor[0]), float(z_factor[-1])],
             **extrapolation,
         }
+    elif strategy == "external_factor" and scheme == "ri_mom":
+        source = context.inputs["z_factor"]
+        if isinstance(source, dict):
+            source = source.get("file")
+        table = np.loadtxt(source, ndmin=2)
+        if (table.shape[1] < 4 or not np.isfinite(table[:, :4]).all()
+                or not np.all(table[:, 0] == table[0, 0]) or np.unique(table[:, 1]).size != len(table)):
+            raise ValueError("RI/MOM requires one finite scale and unique finite z, Re Z, Im Z rows")
+        if target.attrs.get("coord_unit") != "fm":
+            raise ValueError("RI/MOM expects target z in fm")
+        spacing = float(target.attrs.get("bz_step_fm", target.ensemble.a_s))
+        if params.get("zmax_lattice") is not None:
+            keep = [z for z in target.coords["z"] if abs(z / spacing) <= params["zmax_lattice"] + 1e-8]
+            if not keep:
+                raise ValueError("zmax_lattice selects no target coordinates")
+            target = target.at("z", keep)
+        z_fm = np.asarray(target.coords["z"], dtype=float)
+        if not np.isfinite(spacing) or spacing <= 0 or not np.isfinite(z_fm).all():
+            raise ValueError("RI/MOM requires finite coordinates and positive lattice spacing")
+        z_over_a = z_fm / spacing
+        table_z_over_a = np.asarray(table[:, 1], dtype=float)
+        z_matches = np.isclose(z_over_a[:, None], table_z_over_a[None, :], rtol=0.0, atol=1e-8)
+        if np.any(np.count_nonzero(z_matches, axis=1) != 1):
+            raise ValueError("each RI/MOM target z/a must match exactly one row in the z-factor table")
+        z_indices = np.argmax(z_matches, axis=1)
+        factor = table[z_indices, 2] + 1j * table[z_indices, 3]
+        # Replicate the fixed factor in the target's frame for labeled multiplication.
+        z_factor = EnsembleData(target.ensemble, target.resample, [factor] * target.n_sample, ["z"],
+                                {"z": list(target.coords["z"])}, attrs=target.attrs)
+        z_factor.array = z_factor.array.assign_coords(resample=target.array.coords["resample"])
+        conjugate = bool(params.get("conjugate", True))
+        bare = target.copy(deep=False)
+        if conjugate:
+            bare.array = bare.array.conj(keep_attrs=True)
+        result = bare.mul(z_factor)
+        if not np.isfinite(result.values).all():
+            raise ValueError("nonfinite RI/MOM renormalized samples")
+        attrs = dict(target.attrs)
+        attrs.update(
+            {
+                "renormalization": (
+                    "RI/MOM external factor: X_R = conj(X_bare) * Z(z)"
+                    if conjugate
+                    else "RI/MOM external factor: X_R = X_bare * Z(z)"
+                ),
+                "renormalization_uncertainty": "Z uncertainties not propagated",
+                "ri_mom_projector": params.get("projector", "pslash"),
+                "mu_r_lattice": float(params["mu_r_lattice"]),
+                "pz_r_lattice": float(params["pz_r_lattice"]),
+                "ri_mom_conjugate_bare": int(conjugate),
+                "z_factor_file": str(source),
+                "z_factor_scale": float(table[0, 0]),
+            }
+        )
+        result.array.attrs.update(attrs)
+        coverage_diagnostics = {
+            "z_factor_file": str(source),
+            "z_factor_scale": float(table[0, 0]),
+            "z_range_lattice": [float(np.min(z_over_a)), float(np.max(z_over_a))],
+            "z_count": int(len(z_over_a)),
+            "z_uncertainty_propagated": False,
+            "conjugate": conjugate,
+        }
     else:
         denominator_source = context.inputs["denominator"]
         if isinstance(denominator_source, (int, float)) and not isinstance(denominator_source, bool):
@@ -320,7 +385,16 @@ def run(context: ToolContext) -> dict[str, object]:
             "type": params["type"],
             "coord_unit": "fm",
             "input_coord_unit": attrs.get("input_coord_unit", "fm"),
-            "units": json.dumps({"values": "dimensionless", **{dim: "fm" for dim in result.dims}}),
+            "units": json.dumps(
+                {
+                    "values": "dimensionless",
+                    **(
+                        {dim: "fm" if dim == "z" else "dimensionless" for dim in result.dims}
+                        if scheme == "ri_mom"
+                        else {dim: "fm" for dim in result.dims}
+                    ),
+                }
+            ),
         }
     )
     if strategy == "self_renormalization":
@@ -347,6 +421,8 @@ def run(context: ToolContext) -> dict[str, object]:
         attrs=attrs,
         name="renormalized_matrix_element",
     )
+    if scheme == "ri_mom":
+        result.array = result.array.assign_coords(resample=target.array.coords["resample"])
     context.state["renormalized"] = {"data": result, "scheme": scheme, "strategy": strategy}
     result.to_netcdf(context.artifact_directory / "output.nc")
     z_values = np.asarray(result.coords["z"], dtype=float)
@@ -368,7 +444,9 @@ def run(context: ToolContext) -> dict[str, object]:
         "mu": params.get("mu"),
         "LambdaQCD_gev": params.get("LambdaQCD_gev"),
         "target_samples": target.n_sample,
-        "denominator_kind": "constant"
+        "denominator_kind": "ri_mom_z_factor"
+        if scheme == "ri_mom"
+        else "constant"
         if isinstance(context.inputs.get("denominator"), (int, float))
         and not isinstance(context.inputs.get("denominator"), bool)
         else "matrix"
@@ -407,6 +485,7 @@ def run(context: ToolContext) -> dict[str, object]:
             "strategy": strategy,
             "kernel_id": params.get("kernel_id"),
             "normalization": bool(params["normalization"]),
+            "conjugate": bool(params.get("conjugate", True)) if scheme == "ri_mom" else None,
             "z_coverage_policy": params.get("z_coverage_policy") if strategy == "self_renormalization" else None,
         },
         "diagnostics": diagnostics,

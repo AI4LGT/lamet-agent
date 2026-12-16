@@ -80,7 +80,7 @@ def _systematics_terms(value: list[object]) -> bool:
 # ruff: disable[E501]
 # fmt: off
 PARAM_RULES = (
-    Recommends("", "operation", physics="Selects either a fit whose intercept h0(x) is evaluated where the authored correction bases vanish, representing only the physical limits encoded by those bases, or an uncertainty budget assembled from completed central and variant distributions.", default="fit"),
+    Recommends("", "operation", physics="Selects a scaling fit or an uncertainty budget assembled from completed central and variant distributions.", default="fit"),
     Value("operation", Literal["fit", "systematics_budget"], physics="fit applies the additive scaling ansatz to resampled matched distributions; systematics_budget performs no refit and publishes statistical, component, total-systematic, and combined errors."),
     Provides("", "fit", "operation", physics="For operation=fit, enables basis terms, x dependence, covariance, priors, physical pion mass, finite-P diagnostics, and posterior-informed resample controls used to determine h0(x)."),
     Provides("", "systematics_budget", "operation", physics="For operation=systematics_budget, enables the input-index grouping and envelope rule that convert a main result and authored variants into pointwise uncertainties."),

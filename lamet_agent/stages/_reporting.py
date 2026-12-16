@@ -6,6 +6,7 @@ import json
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from numbers import Real
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,38 @@ def format_value(value: Any) -> str:
 def output_attrs(record: StageReportRecord) -> Mapping[str, Any]:
     attrs = getattr(record.output, "attrs", {})
     return attrs if isinstance(attrs, Mapping) else {}
+
+
+def kinematic_series_label(
+    attrs: Mapping[str, Any],
+    *,
+    spacing_fm: Any,
+    fallback: str = "",
+    coordinate: str | None = None,
+) -> str:
+    """Format one common kinematic label for PDF/DA and GPD stage plots."""
+    spacing = float(spacing_fm) if isinstance(spacing_fm, Real) and not isinstance(spacing_fm, bool) else float("nan")
+    spacing_label = rf", $a={spacing:.2f}\,\mathrm{{fm}}$" if math.isfinite(spacing) and spacing > 0.0 else ""
+    target = str(attrs.get("target_observable", attrs.get("observable", ""))).lower()
+    is_gpd = target == "gpd"
+    if is_gpd:
+        xi = attrs.get("xi")
+        if not isinstance(xi, Real) or isinstance(xi, bool) or not math.isfinite(float(xi)):
+            if attrs.get("momentum_gev") == 0.0 and attrs.get("t_gev2") == 0.0:
+                return rf"$P_z=0$ reference ($\xi$ undefined), $Q^2=0.00\,\mathrm{{GeV}}^2${spacing_label}"
+            return fallback
+        if coordinate == "Q2":
+            return rf"$\xi={float(xi):.2f}${spacing_label}"
+        t_value = attrs.get("t_gev2")
+        if not isinstance(t_value, Real) or isinstance(t_value, bool) or not math.isfinite(float(t_value)):
+            return fallback
+        q2 = 0.0 if float(t_value) == 0.0 else -float(t_value)
+        return rf"$Q^2={q2:.2f}\,\mathrm{{GeV}}^2$, $\xi={float(xi):.2f}${spacing_label}"
+    momentum = attrs.get("momentum_gev")
+    if isinstance(momentum, Real) and not isinstance(momentum, bool) and math.isfinite(float(momentum)):
+        symbol = r"P_z" if attrs.get("longitudinal_direction") is not None else "P"
+        return rf"${symbol}={float(momentum):.2f}\,\mathrm{{GeV}}${spacing_label}"
+    return fallback
 
 
 def artifact_rows(record: StageReportRecord, stage_directory: Path) -> list[str]:
@@ -133,45 +166,142 @@ def stage_overlay_lines(
     band: bool = False,
     series_label: Callable[[StageReportRecord], str] | None = None,
     split_gaps: bool = False,
+    legend_below: bool = False,
+    scale_gpd_z_by_spacing: bool = False,
+    separate_zero_transfer: bool = False,
 ) -> list[str]:
     """Create stage-level real/imaginary overlays from compatible 1D outputs."""
     from lamet_agent.plotting import configure_plot, errorband, errorline, save_figure, series_color, start_plot
 
-    usable = [record for record in records if getattr(record.output, "dims", None) == [coordinate]]
+    usable = [
+        record for record in records
+        if coordinate in getattr(record.output, "dims", [])
+        and (
+            getattr(record.output, "dims", None) == [coordinate]
+            or str(output_attrs(record).get("target_observable", "")).lower() == "gpd"
+        )
+    ]
     if not usable:
         return ["No compatible one-dimensional outputs were available for a stage overlay."]
-    groups = overlay_groups(usable)
-    complex_output = any(np.iscomplexobj(record.output.values) for record in usable)
-    components = (("real", "Re"), ("imag", "Im")) if complex_output else (("real", ""),)
+    q2_zero_records = [record for record in usable if output_attrs(record).get("t_gev2") == 0.0]
+    q2_nonzero_records = [
+        record for record in usable
+        if output_attrs(record).get("t_gev2") is not None and output_attrs(record).get("t_gev2") != 0.0
+    ]
+    separate_q2 = (
+        separate_zero_transfer
+        and all(str(output_attrs(record).get("target_observable", "")).lower() == "gpd" for record in usable)
+        and len(q2_zero_records) + len(q2_nonzero_records) == len(usable)
+        and q2_zero_records and q2_nonzero_records
+    )
+    channel_group_limit = max(
+        1,
+        _OVERLAY_SERIES_LIMIT // max(
+            math.prod(len(record.output.coords[dim]) for dim in record.output.dims if dim != coordinate)
+            for record in usable
+        ),
+    )
+    partitions = (
+        (("_q2_zero", "$Q^2=0$", q2_zero_records), ("_q2_nonzero", "$Q^2\\ne0$", q2_nonzero_records))
+        if separate_q2 else (("", "", usable),)
+    )
+    components_by_job = {}
+    gpd_boosts = {}
+    for record in usable:
+        attrs = output_attrs(record)
+        is_gpd = str(attrs.get("target_observable", "")).lower() == "gpd"
+        momentum = attrs.get("momentum_gev")
+        if is_gpd and isinstance(momentum, Real) and math.isfinite(momentum):
+            gpd_boosts[record.job_id] = momentum
+        component = attrs.get("output_component", attrs.get("fitting_component"))
+        values = record.output.values
+        parts = ("real", "imag") if np.iscomplexobj(values) else ("real",)
+        if is_gpd and component in {"re", "im"}:
+            unfit = values.imag if component == "re" else values.real
+            if not np.iscomplexobj(values) or not np.any(unfit):
+                parts = ("real",) if component == "re" else ("imag",)
+        components_by_job[record.job_id] = parts
+    available = set().union(*components_by_job.values())
+    show_boost = coordinate in {"z", "x"} and len(set(gpd_boosts.values())) > 1
     draw = errorband if band else errorline
-    lines: list[str] = []
-    for component, suffix in components:
+    lines: list[str] = (
+        [
+            "The $Q^2=0$ reference is plotted separately from nonzero-transfer GPDs so its statistical range does not "
+            "compress the other curves.",
+            "",
+        ]
+        if separate_q2
+        else []
+    )
+    for component, suffix in (("real", "Re"), ("imag", "Im")):
+        if component not in available:
+            continue
         if isinstance(ylabel, Mapping):
             axis_ylabel = str(ylabel[component])
             caption = suffix or axis_ylabel
         else:
             axis_ylabel = f"{suffix} {ylabel}".strip()
             caption = suffix or ylabel
-        suffix_name = f"_{component}" if complex_output else ""
-        for group_index, group in enumerate(groups, start=1):
+        suffix_name = f"_{component}" if len(available) > 1 else ""
+        plot_groups = []
+        for plot_suffix, q2_label, records_by_q2 in partitions:
+            selected = [record for record in records_by_q2 if component in components_by_job[record.job_id]]
+            groups = overlay_groups(selected, limit=channel_group_limit)
+            plot_groups.extend(
+                (plot_suffix, q2_label, index, group, len(groups)) for index, group in enumerate(groups, start=1)
+            )
+        for plot_suffix, q2_label, group_index, group, group_count in plot_groups:
             start_plot()
-            for series_index, record in enumerate(group):
-                data = getattr(record.output, component) if np.iscomplexobj(record.output.values) else record.output
-                mode = str(data.attrs.get("sample_error_mode", "covariance"))
-                average = data.average(mode)
-                x = np.asarray(data.coords[coordinate])
-                segments = grid_segments(x) if split_gaps else [np.arange(len(x))]
-                label = series_label(record) if series_label is not None else record.job_id
-                for segment_index, indices in enumerate(segments):
-                    draw(x[indices], average[indices], color=series_color(series_index),
-                         label=label if segment_index == 0 else None)
-            configure_plot(xlabel=xlabel or coordinate, ylabel=axis_ylabel, legend=True)
-            if len(groups) == 1:
-                plot_stem = f"{stem}{suffix_name}"
-                plot_caption = f"{caption} stage overlay"
+            series_index = 0
+            for record in group:
+                channel_dims = [dim for dim in record.output.dims if dim != coordinate]
+                channel_indices = np.ndindex(tuple(len(record.output.coords[dim]) for dim in channel_dims))
+                for channel_index in channel_indices:
+                    channel = record.output
+                    channel_label = ", ".join(
+                        f"{dim}={record.output.coords[dim][index]}"
+                        for dim, index in zip(channel_dims, channel_index)
+                    )
+                    for dim, index in zip(channel_dims, channel_index):
+                        channel = channel.at(dim, record.output.coords[dim][index])
+                    data = getattr(channel, component) if np.iscomplexobj(channel.values) else channel
+                    mode = str(data.attrs.get("sample_error_mode", "covariance"))
+                    average = data.average(mode)
+                    x = np.asarray(data.coords[coordinate])
+                    if (scale_gpd_z_by_spacing and coordinate == "z"
+                            and str(data.attrs.get("target_observable", "")).lower() == "gpd"
+                            and data.attrs.get("coord_unit") == "fm"):
+                        x = x / float(data.ensemble.a_s)
+                    segments = grid_segments(x) if split_gaps else [np.arange(len(x))]
+                    if series_label is not None:
+                        label = series_label(record)
+                    else:
+                        label = kinematic_series_label(
+                            output_attrs(record),
+                            spacing_fm=getattr(record.output.ensemble, "a_s", None),
+                            fallback=record.job_id,
+                            coordinate=coordinate,
+                        )
+                    if show_boost and record.job_id in gpd_boosts and gpd_boosts[record.job_id] != 0.0:
+                        label += rf", $P_z={gpd_boosts[record.job_id]:.2f}\,\mathrm{{GeV}}$"
+                    if channel_label:
+                        label = f"{label}, {channel_label}"
+                    for segment_index, indices in enumerate(segments):
+                        draw(x[indices], average[indices], color=series_color(series_index),
+                             label=label if segment_index == 0 else None)
+                    series_index += 1
+            configure_plot(
+                xlabel=xlabel or coordinate,
+                ylabel=axis_ylabel,
+                legend=True,
+                legend_below=legend_below,
+            )
+            if group_count == 1:
+                plot_stem = f"{stem}{plot_suffix}{suffix_name}"
+                plot_caption = f"{caption} stage overlay {q2_label}".strip()
             else:
-                plot_stem = f"{stem}{suffix_name}_{group_index}"
-                plot_caption = f"{caption} stage overlay ({group_index}/{len(groups)})"
+                plot_stem = f"{stem}{plot_suffix}{suffix_name}_{group_index}"
+                plot_caption = f"{caption} stage overlay {q2_label} ({group_index}/{group_count})".strip()
             pdf = artifact_directory / "plots" / f"{plot_stem}.pdf"
             svg = artifact_directory / "plots" / f"{plot_stem}.svg"
             save_figure(pdf, svg)

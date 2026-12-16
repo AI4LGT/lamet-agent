@@ -17,7 +17,7 @@ from typing import Sequence
 from .agent import create_session
 from .cs_kernel import build_manifest as build_cs_kernel
 from .contract import Issue
-from .llm import create_backend
+from .llm import OfflineBackend, create_backend
 from .manifest import Manifest, load_manifest
 from .ui import PlainUi, create_ui, use_ui
 
@@ -51,9 +51,9 @@ def _build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--in-place", action="store_true", help="overwrite the input manifest after explicit acceptance")
     run = subparsers.add_parser("run", help="execute one validated manifest")
     run.add_argument("manifest", type=Path)
-    run.add_argument(
-        "--provider", required=True, help="registered agent CLI/API provider, or an OpenAI-compatible API URL"
-    )
+    execution = run.add_mutually_exclusive_group(required=True)
+    execution.add_argument("--provider", help="registered agent CLI/API provider or OpenAI-compatible API URL")
+    execution.add_argument("--offline", action="store_true", help="run authored jobs and deterministic Review locally")
     run.add_argument("--model", help="model ID; prompts for selection if omitted or unavailable")
     run.add_argument(
         "--api-key-file", type=Path, help="API key file; required for a custom URL, optional for registered APIs"
@@ -74,7 +74,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """Dispatch one CLI command and return its process status."""
-    args = _build_parser().parse_args(argv)
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "run" and args.offline and (args.model or args.api_key_file or args.plan_log_dir):
+        parser.error("--offline cannot be combined with --model, --api-key-file, or --plan-log-dir")
     cli_ui = create_ui()
     with use_ui(cli_ui):
         try:
@@ -155,10 +158,16 @@ def _dispatch(args: argparse.Namespace, cli_ui: PlainUi) -> int:
     session = None
     try:
         manifest = load_manifest(args.manifest)
-        backend = create_backend(args.provider, args.model, args.api_key_file, select_model=cli_ui.select_model)
+        backend = (
+            OfflineBackend() if args.offline
+            else create_backend(args.provider, args.model, args.api_key_file, select_model=cli_ui.select_model)
+        )
         session = create_session(backend, ui=cli_ui, progress_mode=args.progress)
         issues = session.validate_manifest(manifest)
         if issues:
+            if args.offline:
+                cli_ui.log(_render_issues(issues), level="error")
+                return 1
             planned_path = session.plan_manifest(args.manifest, run_after=True, plan_log_dir=args.plan_log_dir)
             if planned_path is None:
                 return 1

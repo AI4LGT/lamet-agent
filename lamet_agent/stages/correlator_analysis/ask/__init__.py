@@ -65,6 +65,7 @@ def initial(context: ToolContext, session: LlmSession) -> dict[str, Any]:
         return cached
     scope = _scope(context)
     pt2 = context.params.get("pt2_windows")
+    pt2_non_forward = context.params.get("pt2_windows_non_forward")
     authored_z = context.params.get("tune_z_values")
     if scope.is_spectrum and pt2 and context.params.get("priors"):
         names = declared_prior_names(context.params)
@@ -90,8 +91,10 @@ def initial(context: ToolContext, session: LlmSession) -> dict[str, Any]:
                 {"attempt": "initial", "fixed": dict(result), "suggested": {}, "source": "manifest"}
             )
             return result
-    if not scope.is_spectrum and pt2 and authored_z and (scope.is_qda or context.params.get("pt3_windows")):
-        result = {"pt2_windows": list(pt2), "tune_z_values": list(authored_z)}
+    if not scope.is_spectrum and (pt2 or pt2_non_forward) and authored_z and (
+        scope.is_qda or context.params.get("pt3_windows")
+    ):
+        result = {"pt2_windows": list(pt2 or []), "tune_z_values": list(authored_z)}
         if not scope.is_qda:
             result["pt3_windows"] = list(context.params["pt3_windows"])
         context.state[_CACHE_KEY] = result
