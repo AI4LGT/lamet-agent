@@ -647,15 +647,20 @@ The example sets `t_energy_source="pion_dispersion"` to label $Q^2=-t$ with
 $E_{i,f}=\sqrt{m_\pi^2+|\mathbf{p}_{i,f}|^2}$. This choice affects the transfer
 metadata and plots. The matrix-element fit still uses its own fitted energies.
 
-Two NonBreit jobs in this example are calibrated against the supplied pion
-bare matrix elements. Both use two states, `tau_cut=4`, source-sink separations
-9, 12 and 15, and `sample_prior_mode="original"`. The first fit is joint and
-the second transfers each replica's two-point posterior to its ratio fit.
+Three NonBreit jobs are calibrated against the supplied pion bare matrix
+elements. All use two states, `tau_cut=4`, source-sink separations 9, 12 and
+15, and `sample_prior_mode="original"`. The first fit is joint. The other two
+transfer each replica's two-point posterior to the ratio fit.
 
-| Transfer ID | Initial / final windows | Width of both log-gap priors | `O00_re` | `O11_re` |
+| Transfer ID | Initial / final windows | Widths of $\log E_0$ / $\log\Delta E_1$ (both legs) | `O00_re` | `O10_re` |
 | --- | --- | --- | --- | --- |
-| `qx0qy-1qz-1` | [9,20) / [10,20) | 0.40 | `0(0.5)` | `0(0.5)` |
-| `qx0qy-2qz-1` | [8,18) / [10,18) | 0.25 | `0.3(1.0)` | `0(0.5)` |
+| `qx0qy-1qz-1` | [9,20) / [10,20) | 0.20 / 0.40 | `0(0.5)` | `0(0.5)` |
+| `qx0qy-2qz-1` | [8,18) / [10,18) | 0.10 / 0.25 | `0.3(1.0)` | `0(0.5)` |
+| `qx0qy-2qz-2` | [8,16) / [10,18) | 0.02 / 0.30 | `0.3(1.0)` | `0(0.1)` |
+
+All three use `0(0.5)` for `O01_re` and `O11_re`. The narrower energy
+priors constrain the dispersion-centered two-point spectrum, especially at
+the highest transfer. Vary them when assessing prior dependence.
 
 These priors apply at every measured separation of the corresponding job.
 The fit returns the ratio normalization $O_{00}/(2\sqrt{E_i E_f})$ with
