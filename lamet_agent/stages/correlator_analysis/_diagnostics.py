@@ -237,8 +237,11 @@ def write_fit_artifacts(
     if isinstance(preflight_fit, Mapping):
         for fit in preflight_fit.get("fits", []):
             if isinstance(fit, Mapping):
-                tuning_lines.append(f"z={fit.get('z')} {_metric_text(fit)}")
-                tuning_lines.extend(_stage_log_lines(fit, prefix=f"  z={fit.get('z')}"))
+                label = f"z={fit.get('z')}"
+                if lane := fit.get("gpd_lane"):
+                    label = f"{label} {lane}"
+                tuning_lines.append(f"{label} {_metric_text(fit)}")
+                tuning_lines.extend(_stage_log_lines(fit, prefix=f"  {label}"))
     if application_rejections:
         tuning_lines.append(f"application_rejections={application_rejections}")
     tuning_path.write_text("\n".join(tuning_lines).rstrip() + "\n", encoding="utf-8")
@@ -255,7 +258,10 @@ def write_fit_artifacts(
         if not isinstance(fit, Mapping):
             continue
         z_value = fit.get("z")
-        sample_lines.append(f"=== z={z_value} ===")
+        lane = fit.get("gpd_lane")
+        fit_label = f"z={z_value} {lane}" if lane else f"z={z_value}"
+        quality_key = f"{z_value} {lane}" if lane else str(z_value)
+        sample_lines.append(f"=== {fit_label} ===")
         sample_lines.append(f"center {_metric_text(fit)}")
         sample_lines.extend(_stage_log_lines(fit, prefix="center"))
         z_q_values: list[float] = []
@@ -277,7 +283,7 @@ def write_fit_artifacts(
                 z_chi2_values.append(chi2_dof)
         failed_here = int(fit.get("n_failed_samples", 0))
         failed_count += failed_here
-        quality_by_z[str(z_value)] = {
+        quality_by_z[quality_key] = {
             "successful_samples": z_sample_count,
             "attempted_samples": z_sample_count + failed_here,
             "numerical_failures": failed_here,
@@ -285,7 +291,7 @@ def write_fit_artifacts(
             "q_threshold": q_min,
             "median_chi2_dof": float(np.median(z_chi2_values)) if z_chi2_values else None,
         }
-        sample_lines.append(f"summary z={z_value} failed={failed_here}")
+        sample_lines.append(f"summary {fit_label} failed={failed_here}")
         plot_payload = fit.get("sample0_plot")
         if isinstance(plot_payload, Mapping):
             for plot in plot_payload.get("plots", []):
@@ -305,8 +311,10 @@ def write_fit_artifacts(
                 plot_artifacts.append(relative.as_posix())
     for failure in application_fit.get("sample_failures", []):
         if isinstance(failure, Mapping):
+            lane_label = f" {lane}" if (lane := failure.get("gpd_lane")) else ""
             sample_lines.append(
-                f"Failed z={failure.get('z')} sample={failure.get('sample')} error={failure.get('error')}"
+                f"Failed z={failure.get('z')}{lane_label} "
+                f"sample={failure.get('sample')} error={failure.get('error')}"
             )
     sample_path.write_text("\n".join(sample_lines).rstrip() + "\n", encoding="utf-8")
 

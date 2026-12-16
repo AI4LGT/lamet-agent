@@ -388,6 +388,12 @@ def load_descriptor(path: Path, *, selected_ids: set[str] | None = None) -> dict
             "observable",
             "bT_fm",
             "momentum_index",
+            "gpd_case",
+            "projector",
+            "gamma",
+            "stout",
+            "gpd_flavor",
+            "gpd_direction",
         ):
             if key in record["selectors"]:
                 attrs[key] = record["selectors"][key]
@@ -587,10 +593,14 @@ def _finite_fit_configurations(data: EnsembleData, params: dict[str, Any]) -> np
             domain &= keep_by_z.reshape(shape)
         else:
             domain &= keep.reshape(shape)
-    if "tsep" in data.dims and "tau" in data.dims:
-        tseps = np.asarray(data.coords["tsep"], dtype=float)
+    single_tsep = data.attrs.get("source_sink_separation") if params.get("decompose_gpd") is not None else None
+    if "tau" in data.dims and ("tsep" in data.dims or single_tsep is not None):
+        has_tsep_axis = "tsep" in data.dims
+        tseps = np.asarray(data.coords["tsep"] if has_tsep_axis else [single_tsep], dtype=float)
         taus = np.asarray(data.coords["tau"], dtype=float)
         windows = params.get("pt3_windows", [])
+        if not has_tsep_axis and windows and not any(single_tsep in window["tsep_ls"] for window in windows):
+            return np.ones(data.n_sample, dtype=bool)
         keep = np.full((len(tseps), len(taus)), not bool(windows), dtype=bool)
         for window in windows:
             cut = int(window["tau_cut"])
@@ -600,10 +610,11 @@ def _finite_fit_configurations(data: EnsembleData, params: dict[str, Any]) -> np
                 & (taus[None, :] <= tseps[:, None] - cut)
             )
         shape = [1] * len(data.dims)
-        shape[data.dims.index("tsep")] = len(tseps)
         shape[data.dims.index("tau")] = len(taus)
-        if data.dims.index("tsep") > data.dims.index("tau"):
-            keep = keep.T
+        if has_tsep_axis:
+            shape[data.dims.index("tsep")] = len(tseps)
+            if data.dims.index("tsep") > data.dims.index("tau"):
+                keep = keep.T
         domain &= keep.reshape(shape)
     if not np.any(domain):
         raise ValueError("authored fit windows select no raw correlator data")
@@ -687,18 +698,19 @@ def prepare_resampling_groups(document: dict[str, Any], root: Path) -> dict[str,
                 }
                 masks[group] = np.ones(count, dtype=bool)
                 exclusion_reasons[group] = {}
-            if gpd_enabled and explicit:
-                order = [identities.index(identity) for identity in groups[group]["canonical_configuration_ids"]]
+            if gpd_enabled and explicit and identities != groups[group]["canonical_configuration_ids"]:
+                index_by_id = {identity: index for index, identity in enumerate(identities)}
+                identities = groups[group]["canonical_configuration_ids"]
+                order = [index_by_id[identity] for identity in identities]
                 data = EnsembleData(
                     data.ensemble,
                     data.resample,
-                    [data.values[index] for index in order],
+                    list(np.asarray(data.values)[order]),
                     data.dims,
                     data.coords,
                     attrs=data.attrs,
                     name=data.name,
                 )
-                identities = groups[group]["canonical_configuration_ids"]
             fit_params = params
             if state_windows and record["correlator_type"] == "two_point":
                 momentum = tuple(record["sink_momentum"])
@@ -790,24 +802,7 @@ def ensure_raw_correlators(
             configuration_ids = list(loaded["configuration_ids"])
         elif current_ensemble != ensemble or current_count != configuration_count:
             raise ValueError("selected correlators must share one ensemble and configuration count")
-        for identifier, value in loaded["correlators"].items():
-            if context.params.get("decompose_gpd") is not None:
-                selectors = next(record for record in descriptor["correlators"] if record["id"] == identifier)[
-                    "selectors"
-                ]
-                attrs = dict(value.attrs)
-                keys = ("gpd_case", "projector", "gamma", "stout", "gpd_flavor", "gpd_direction")
-                attrs.update({key: selectors[key] for key in keys if key in selectors})
-                value = EnsembleData(
-                    value.ensemble,
-                    value.resample,
-                    list(value.values),
-                    value.dims,
-                    value.coords,
-                    attrs=attrs,
-                    name=value.name,
-                )
-            selected[identifier] = value
+        selected.update(loaded["correlators"])
         records.update({record["id"]: record for record in descriptor["correlators"]})
     if set(selected) != requested:
         raise ValueError(
@@ -832,26 +827,17 @@ def ensure_raw_correlators(
         if group not in groups:
             raise ValueError(f"resampling group '{group}' was not preflighted")
         plan = groups[group]
-        if context.params.get("decompose_gpd") is not None:
-            canonical_ids = plan["canonical_configuration_ids"]
-            for identifier, value in selected.items():
+        retained = np.asarray(plan["retained_indices"], dtype=int)
+        configuration_ids = list(plan["configuration_ids"])
+        gpd_enabled = getattr(context, "params", {}).get("decompose_gpd") is not None
+        for identifier, item in selected.items():
+            indices = retained
+            if gpd_enabled:
                 identities = records[identifier].get("selectors", {}).get("configuration_ids")
                 if identities is not None:
-                    identities = list(map(str, identities))
-                    order = [identities.index(identity) for identity in canonical_ids]
-                    selected[identifier] = EnsembleData(
-                        value.ensemble,
-                        value.resample,
-                        [value.values[index] for index in order],
-                        value.dims,
-                        value.coords,
-                        attrs=value.attrs,
-                        name=value.name,
-                    )
-        indices = np.asarray(plan["retained_indices"], dtype=int)
-        configuration_ids = list(plan["configuration_ids"])
-        selected = {
-            key: EnsembleData(
+                    index_by_id = {str(identity): index for index, identity in enumerate(identities)}
+                    indices = [index_by_id[identity] for identity in configuration_ids]
+            selected[identifier] = EnsembleData(
                 item.ensemble,
                 "raw",
                 list(np.asarray(item.values)[indices]),
@@ -864,8 +850,6 @@ def ensure_raw_correlators(
                 },
                 name=item.name,
             )
-            for key, item in selected.items()
-        }
     context.state["correlator_resample_group"] = group
     context.state["correlator_tracked_resampling"] = tracked
     context.state["correlator_records"] = records

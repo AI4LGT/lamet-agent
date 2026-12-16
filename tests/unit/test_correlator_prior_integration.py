@@ -232,19 +232,27 @@ def test_gpd_preflight_reorders_values_by_configuration_id_and_rejects_mismatch(
     ensemble = EnsembleInfo(series="s", id="e", a_s=0.1, a_t=0.1, L_s=8, L_t=16, m_pi=0.2)
     arrays = {
         "a": np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]),
-        "b": np.array([[11.0, 12.0], [13.0, 14.0], [15.0, 16.0]]),
+        "b": np.array([[np.nan, 12.0], [13.0, 14.0], [15.0, 16.0]]),
     }
 
     def load(_path, *, selected_ids):
-        key = next(iter(selected_ids))
-        item = EnsembleData(ensemble, "raw", list(arrays[key]), ["t"], {"t": [0, 1]}, attrs={}, name=key)
-        return {"correlators": {key: item}}
+        selected_records = [record for record in records if record["id"] in selected_ids]
+        return {
+            "descriptor": {"ensemble": ensemble._asdict(), "configuration_count": 3, "correlators": selected_records},
+            "configuration_ids": ["0", "1", "2"],
+            "correlators": {
+                key: EnsembleData(
+                    ensemble, "raw", list(arrays[key]), ["t"], {"t": [0, 1]}, attrs={"resample_group": "g"}, name=key
+                )
+                for key in selected_ids
+            },
+        }
 
     seen = {}
 
     def capture_finite(data, _params):
         seen[data.name] = np.asarray(data.values).copy()
-        return np.ones(data.n_sample, dtype=bool)
+        return np.all(np.isfinite(data.values), axis=1)
 
     monkeypatch.setattr(_input, "load_descriptor", load)
     monkeypatch.setattr(_input, "_finite_fit_configurations", capture_finite)
@@ -263,9 +271,19 @@ def test_gpd_preflight_reorders_values_by_configuration_id_and_rejects_mismatch(
     }
 
     group = _input.prepare_resampling_groups(document, tmp_path)["g"]
-    assert group["configuration_ids"] == ["c2", "c1", "c3"]
+    assert group["configuration_ids"] == ["c2", "c3"]
+    assert group["excluded_indices"] == [1]
     np.testing.assert_array_equal(seen["a"], arrays["a"])
     np.testing.assert_array_equal(seen["b"], arrays["b"][[2, 0, 1]])
+    context = SimpleNamespace(
+        params={"decompose_gpd": {"nucleon_mass_lattice": 0.5}},
+        state={"stage_shared": {"resampling_groups": {"g": group}}},
+        inputs={"correlators": [{"json": descriptor, "id": key} for key in arrays]},
+    )
+    selected = _input.ensure_raw_correlators(context)
+    assert context.state["correlator_configuration_ids"] == ["c2", "c3"]
+    np.testing.assert_array_equal(selected["a"].values, arrays["a"][[0, 2]])
+    np.testing.assert_array_equal(selected["b"].values, arrays["b"][[2, 1]])
 
     records[1]["selectors"]["configuration_ids"] = ["c4", "c3", "c2"]
     descriptor.write_text(json.dumps({"correlators": records}), encoding="utf-8")

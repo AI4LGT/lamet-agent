@@ -10,6 +10,7 @@ import gvar as gv
 import numpy as np
 
 from lamet_agent.data import EnsembleData
+from lamet_agent.kernels.implementation import HBAR_C_GEV_FM
 from lamet_agent.parallel import FitNumericalError, nonlinear_fit
 from lamet_agent.stages._kinematics import _longitudinal_skewness
 from lamet_agent.stages._priors import prior_diagnostics, validate_prior_overrides
@@ -1795,8 +1796,6 @@ def matrix_element_samples(
 
 
 # Nucleon GPD ratio and amplitude decomposition kernels, ported from PR #46.
-HBAR_C_GEV_FM = 0.1973269631
-
 PROJECTORS: tuple[int, ...] = (13, 4, 5, 6)
 GAMMAS: tuple[str, ...] = ("g0", "g1", "g2", "g3")
 CHANNELS: tuple[tuple[int, str], ...] = tuple((proj, gamma) for proj in PROJECTORS for gamma in GAMMAS)

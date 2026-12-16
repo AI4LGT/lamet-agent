@@ -161,20 +161,21 @@ def _apply_ordinary_candidate(
                     f"case={case} channel={channel} flavor={flavor} direction={direction}..."
                 )
                 fitted, application_fit = fit_matrix_element_samples(correlators_by_lane, **application_kwargs)
-                flavor_index = flavors.index(physics.FLAVORS[flavor])
+                flavor_name = physics.FLAVORS[flavor]
+                direction_name = physics.DIRECTIONS[direction]
+                projector, gamma = physics.CHANNELS[channel]
+                flavor_index = flavors.index(flavor_name)
                 case_values[:, flavor_index, direction, :, channel] = fitted.values
-                for fit in preflight_fit["fits"]:
-                    preflight_fits.append({**fit, "gpd_case": case, "gpd_channel": channel,
-                                           "gpd_flavor": physics.FLAVORS[flavor],
-                                           "gpd_direction": physics.DIRECTIONS[direction], "sample0_plot": None})
-                for fit in application_fit["fits"]:
-                    application_fits.append({**fit, "gpd_case": case, "gpd_channel": channel,
-                                             "gpd_flavor": physics.FLAVORS[flavor],
-                                             "gpd_direction": physics.DIRECTIONS[direction], "sample0_plot": None})
-                sample_failures.extend({**failure, "gpd_case": case, "gpd_channel": channel,
-                                        "gpd_flavor": physics.FLAVORS[flavor],
-                                        "gpd_direction": physics.DIRECTIONS[direction]}
-                                       for failure in application_fit["sample_failures"])
+                lane = {
+                    "gpd_case": case,
+                    "gpd_channel": channel,
+                    "gpd_flavor": flavor_name,
+                    "gpd_direction": direction_name,
+                    "gpd_lane": f"case={case}, projector={projector}, gamma={gamma}, {flavor_name}, {direction_name}",
+                }
+                preflight_fits.extend({**fit, **lane, "sample0_plot": None} for fit in preflight_fit["fits"])
+                application_fits.extend({**fit, **lane, "sample0_plot": None} for fit in application_fit["fits"])
+                sample_failures.extend({**failure, **lane} for failure in application_fit["sample_failures"])
             local = case_values[..., z0_index, :]
             if apply_i_phase:
                 case_values = physics.apply_i_phase(case_values, channel_axis=-1)
@@ -299,6 +300,7 @@ def _apply_ordinary_candidate(
             "lattice_spacing_fm": lattice_spacing_fm,
             "z_unit": "fm",
             "coord_unit": "fm",
+            "units": json.dumps({"values": "dimensionless", "z": "fm"}),
             "phase_convention": "Q200 PT z-direction symmetrization and selected-case averaging",
             "Pz_gev": float(anchor["P3"]),
             "momentum_gev": float(anchor["P3"]),

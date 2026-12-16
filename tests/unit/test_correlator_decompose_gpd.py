@@ -115,6 +115,7 @@ def test_gpd_publish_decomposes_amplitudes_and_averages_signed_directions(monkey
         "sink_momentum": json.dumps(sink),
         "source_sink_separation": 10,
         "resample_id": "gpd-publish-test",
+        "units": json.dumps({"values": "dimensionless", "z": "lattice", "tau": "lattice"}),
     }
     template = EnsembleData(
         ensemble, "bootstrap", [np.zeros(len(z), dtype=complex) for _ in range(n_sample)],
@@ -180,6 +181,86 @@ def test_gpd_publish_decomposes_amplitudes_and_averages_signed_directions(monkey
     if pz < 0:
         expected = expected.conj()
     np.testing.assert_allclose(output.values[:, :, flavor], expected, rtol=1e-12, atol=1e-12)
+    assert output.attrs["Pz_gev"] == pytest.approx(pz * ensemble.k_s, rel=1e-12)
+    assert json.loads(output.attrs["units"]) == {"values": "dimensionless", "z": "fm"}
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_gpd_preflight_filters_only_authored_tau_for_single_tsep(packed):
+    from lamet_agent.stages.correlator_analysis._input import _finite_fit_configurations
+
+    ensemble = EnsembleInfo("ETMC", "Q200", 0.093, 0.093, 32, 64, 0.26)
+    coords = {"tau": list(range(9)), "z": [0, 1]}
+    if packed:
+        coords = {**coords, "packed_component": list(range(8))}
+    else:
+        coords = {"stout": [0], "projection": list(physics.PROJECTORS), **coords}
+    dims = list(coords)
+    values = np.ones((3, *(len(coordinates) for coordinates in coords.values())))
+    by_tau = np.moveaxis(values, dims.index("tau") + 1, 1)
+    by_tau[0, 1] = np.nan
+    by_tau[1, 4] = np.nan
+    params = {
+        "fit_scope": ["2pt+3pt_over_2pt"],
+        "decompose_gpd": {"nucleon_mass_lattice": 0.5},
+        "pt3_windows": [{"tsep_ls": [8], "tau_cut": 3}],
+    }
+    data = EnsembleData(ensemble, "raw", list(values), dims, coords, attrs={"source_sink_separation": 8})
+    np.testing.assert_array_equal(_finite_fit_configurations(data, params), [True, False, True])
+    params["pt3_windows"] = [{"tsep_ls": [12], "tau_cut": 3}]
+    np.testing.assert_array_equal(_finite_fit_configurations(data, params), [True, True, True])
+
+
+def test_gpd_fit_reports_keep_sample_quality_for_each_lane(tmp_path):
+    from lamet_agent.stages._reporting import StageReportRecord
+    from lamet_agent.stages.correlator_analysis._diagnostics import write_fit_artifacts
+    from lamet_agent.stages.correlator_analysis.reporting import write_stage_report
+
+    lane_a = "case=1, projector=13, gamma=g0, u-d, z+"
+    lane_b = "case=1, projector=13, gamma=g0, u-d, z-"
+    fits = [
+        {
+            "gpd_lane": lane, "z": 0.0, "Q": q, "chi2_dof": chi2_dof,
+            "sample_diagnostics": [{"sample": 0, "Q": q, "chi2_dof": chi2_dof}],
+        }
+        for lane, q, chi2_dof in ((lane_a, 0.7, 1.0), (lane_b, 0.001, 2.0))
+    ]
+    candidate = {
+        "id": "matrix_001", "candidate_id": "matrix_001", "method": "lsqfit", "fit_scope": ["2pt+3pt_over_2pt"],
+        "Q": 0.7, "chi2_dof": 1.0, "min_Q": 0.001, "worst_chi2_dof": 2.0,
+    }
+    result = write_fit_artifacts(
+        job_id="gpd", selected=candidate, candidates=[candidate], preflight_fit={"fits": fits},
+        application_fit={"fits": fits, "sample_failures": []}, application_rejections=[],
+        artifact_directory=tmp_path, component="both", q_min=0.05,
+    )
+    assert result.sample_fit_quality["by_z"][f"0.0 {lane_a}"]["q_below_threshold"] == 0
+    assert result.sample_fit_quality["by_z"][f"0.0 {lane_b}"]["q_below_threshold"] == 1
+    for log_path in result.artifacts:
+        log = (tmp_path / log_path).read_text()
+        assert lane_a in log and lane_b in log
+    ensemble = EnsembleInfo("ETMC", "Q200", 0.093, 0.093, 32, 64, 0.26)
+    output = EnsembleData(
+        ensemble, "bootstrap", list(np.ones((2, 2, 1, 2), dtype=complex)), ["gpd", "flavor", "z"],
+        {"gpd": ["H", "E"], "flavor": ["u-d"], "z": [0.0, 0.093]},
+        attrs={"target_observable": "gpd", "coord_unit": "fm", "xi": 0.0, "t_gev2": -0.4},
+    )
+    record = StageReportRecord(
+        "gpd", {"analysis_method": "lsqfit", "fit_scope": candidate["fit_scope"]}, {}, output,
+        {
+            "result": "gpd_h_e", "artifacts": list(result.artifacts),
+            "decisions": {"method": "lsqfit", "candidate_id": candidate["candidate_id"]},
+            "diagnostics": {
+                "candidates": [candidate], "selected_application_fit": result.application_fit,
+                "sample_fit_quality": result.sample_fit_quality,
+            },
+        }, tmp_path,
+    )
+    report = write_stage_report(records=(record,), artifact_directory=tmp_path).read_text()
+    assert "| min Q | worst chi2/dof |" in report
+    assert " | 0.001 | 2 |" in report
+    assert f"| {lane_a} | 0 | 0.7 | 1 | 1 | 0/1 |" in report
+    assert f"| {lane_b} | 0 | 0.001 | 2 | 2 | 1/1 |" in report
 
 
 def test_q200_identifiability_and_singular_constant_diagnostic():

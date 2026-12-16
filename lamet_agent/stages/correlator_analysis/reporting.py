@@ -603,15 +603,23 @@ def _application_summary_lines(record: StageReportRecord) -> list[str]:
     fits = application.get("fits", []) if isinstance(application, Mapping) else []
     quality = diagnostics.get("sample_fit_quality", {}) if isinstance(diagnostics, Mapping) else {}
     by_z = quality.get("by_z", {}) if isinstance(quality, Mapping) else {}
+    gpd_fit = record.summary.get("result") == "gpd_h_e"
     q_threshold = float(record.params.get("q_min", 0.05))
     rows: list[str] = []
     for fit in fits:
         if not isinstance(fit, Mapping):
             continue
         z_value = fit.get("z")
+        lane = fit.get("gpd_lane")
+        if gpd_fit and not lane:
+            lane = (
+                f"case={fit.get('gpd_case')}, channel={fit.get('gpd_channel')}, "
+                f"{fit.get('gpd_flavor')}, {fit.get('gpd_direction')}"
+            )
         stats: object = {}
         if isinstance(by_z, Mapping):
-            for key in (str(z_value), f"{float(z_value):g}" if z_value is not None else ""):
+            for z_key in (str(z_value), f"{float(z_value):g}" if z_value is not None else ""):
+                key = f"{z_key} {lane}" if gpd_fit else z_key
                 if key in by_z:
                     stats = by_z[key]
                     break
@@ -621,7 +629,8 @@ def _application_summary_lines(record: StageReportRecord) -> list[str]:
         q_bad = stats.get("q_below_threshold")
         low_q = f"{q_bad}/{attempted}" if q_bad is not None and attempted is not None else "n/a"
         rows.append(
-            f"| {format_value(z_value)} | {format_value(fit.get('Q'))} | "
+            (f"| {lane} " if gpd_fit else "")
+            + f"| {format_value(z_value)} | {format_value(fit.get('Q'))} | "
             f"{format_value(fit.get('chi2_dof'))} | {format_value(stats.get('median_chi2_dof'))} | "
             f"{low_q} | {format_value(stats.get('successful_samples'))} | "
             f"{format_value(stats.get('numerical_failures'))} | {format_value(fit.get('E0'))} | "
@@ -629,7 +638,8 @@ def _application_summary_lines(record: StageReportRecord) -> list[str]:
         )
     if not rows:
         rows = [
-            "| not recorded | not recorded | not recorded | not recorded | "
+            ("| not recorded " if gpd_fit else "")
+            + "| not recorded | not recorded | not recorded | not recorded | "
             "not recorded | not recorded | not recorded | not recorded | not recorded |"
         ]
     sample_note = (
@@ -641,9 +651,10 @@ def _application_summary_lines(record: StageReportRecord) -> list[str]:
         "",
         sample_note,
         "",
-        "| z | center Q | center chi2/dof | median sample chi2/dof | "
+        ("| case and channel " if gpd_fit else "")
+        + "| z | center Q | center chi2/dof | median sample chi2/dof | "
         "Q < threshold | successful samples | numerical failures | E0 | E0 sdev |",
-        "|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ("|---" if gpd_fit else "") + "|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         *rows,
     ]
     if isinstance(application, Mapping) and application.get("phase_diagnostics") is not None:
@@ -892,6 +903,7 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
         output = record.output
         decisions = summary.get("decisions", {})
         candidate = _candidate_for_record(record)
+        gpd_fit = summary.get("result") == "gpd_h_e"
         method = (
             decisions.get("method", record.params.get("analysis_method"))
             if isinstance(decisions, Mapping)
@@ -899,18 +911,25 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
         )
         scope = _candidate_scope(candidate, record)
         if has_lsqfit:
+            center_q = candidate.get("min_Q") if gpd_fit and candidate else diagnostics.get("Q")
+            center_chi2 = candidate.get("worst_chi2_dof") if gpd_fit and candidate else diagnostics.get("chi2_dof")
             lines.append(
                 f"| `{record.job_id}` | {_method_name(method, scope)} | "
                 f"{_selected_fit_text(record)} | "
                 f"{format_value(candidate.get('prior_width') if isinstance(candidate, Mapping) else None)} | "
-                f"{format_value(diagnostics.get('Q'))} | "
-                f"{format_value(diagnostics.get('chi2_dof'))} | {format_value(getattr(output, 'n_sample', None))} |"
+                f"{format_value(center_q)} | "
+                f"{format_value(center_chi2)} | {format_value(getattr(output, 'n_sample', None))} |"
             )
         else:
             lines.append(
                 f"| `{record.job_id}` | {_method_name(method, scope)} | "
                 f"{_selected_fit_text(record)} | {format_value(getattr(output, 'n_sample', None))} |"
             )
+    if any(record.summary.get("result") == "gpd_h_e" for record in records):
+        lines.extend([
+            "",
+            "H/E center fit quality uses the minimum Q and largest chi2/dof across tuned channels and z.",
+        ])
     lines.extend(
         [
             "",
@@ -970,6 +989,7 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
         params = record.params
         summary = record.summary
         diagnostics = summary.get("diagnostics", {})
+        gpd_fit = summary.get("result") == "gpd_h_e"
         attrs = output_attrs(record)
         candidate = _candidate_for_record(record)
         candidates = diagnostics.get("candidates", []) if isinstance(diagnostics, Mapping) else []
@@ -996,13 +1016,14 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
         )
         if params.get("analysis_method") == "lsqfit":
             lines.extend(_prior_control_lines(record))
+            quality_columns = "min Q | worst chi2/dof" if gpd_fit else "Q | chi2/dof"
             lines.extend(
                 [
                     "",
                     "### Candidate Diagnostics",
                     "",
                     "| selected | averaged | weight | fit method | 2pt window | t_sep | tau cut | states | "
-                    "prior | Q | chi2/dof | accepted | numerical failure |",
+                    f"prior | {quality_columns} | accepted | numerical failure |",
                     "|---|---|---:|---|---|---|---:|---:|---:|---:|---:|---|---|",
                 ]
             )
@@ -1025,6 +1046,10 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
                     candidate.get("method"),
                     candidate.get("fit_scope", _candidate_scope(None, record)),
                 )
+                q = candidate.get("min_Q") if gpd_fit else candidate.get("Q", candidate.get("min_Q"))
+                chi2_dof = candidate.get("worst_chi2_dof") if gpd_fit else candidate.get(
+                    "chi2_dof", candidate.get("worst_chi2_dof")
+                )
                 lines.append(
                     f"| {'yes' if selected_marker else ''} | "
                     f"{'yes' if candidate.get('averaged') else ''} | "
@@ -1032,8 +1057,7 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
                     f"{pt2_text} | {tsep_text} | "
                     f"{format_value(window.get('tau_min'))} | {format_value(candidate.get('nstate'))} | "
                     f"{format_value(candidate.get('prior_width'))} | "
-                    f"{format_value(candidate.get('Q', candidate.get('min_Q')))} | "
-                    f"{format_value(candidate.get('chi2_dof', candidate.get('worst_chi2_dof')))} | "
+                    f"{format_value(q)} | {format_value(chi2_dof)} | "
                     f"{format_value(candidate.get('quality_passed'))} | "
                     f"{format_value(candidate.get('numerical_failure'))} |"
                 )
@@ -1140,7 +1164,10 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
                         f"- Phase switches: `i_phase_correction={bool(attrs.get('i_phase_correction'))}`, "
                         f"`amplitude_phase={bool(attrs.get('amplitude_phase'))}`"
                     )
-                fit_line = f"- Matrix-element fit: `{attrs.get('method')}` ({attrs.get('fitting_form')}) + `decompose_gpd`"
+                fit_line = (
+                    f"- Matrix-element fit: `{attrs.get('method')}` "
+                    f"({attrs.get('fitting_form')}) + `decompose_gpd`"
+                )
                 if attrs.get("gpd_fit_candidate") is not None:
                     fit_line += f"; candidate `{attrs.get('gpd_fit_candidate')}`"
                 gpd_context.append(fit_line)
