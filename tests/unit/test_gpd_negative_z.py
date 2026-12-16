@@ -55,6 +55,20 @@ def test_gpd_completion_preserves_positive_branch_and_real_fourier(label, delta,
     assert result.attrs["gpd_completion_mode"] == "paired_flow"
 
 
+def test_pion_midpoint_averages_exchanged_flows_per_replica():
+    z = np.array([0., 0.1, 0.2])
+    phase = np.exp(0.2j * z / HBAR_C_GEV_FM)
+    a = np.array([[1, 2+1j, 3-2j], [3, 1+2j, 1-1j]])
+    b = np.array([[3, 4-2j, 2+1j], [5, 3-1j, 2-3j]])
+    attrs = {"hadron": "pion", "polarization": "unpolarized"}
+    p, q = [EnsembleData(None, "jackknife", list(v), ["z"], {"z": z.tolist()}, attrs=attrs)
+            for v in (a / phase, b * phase)]
+    mean = (a + b) / 2
+    for primary, partner, delta in ((p, q, 0.4), (q, p, -0.4)):
+        result = _gpd_signed_pair(primary, partner, phase_transfer_gpd="mid_at_0", delta_momentum_gev=delta)
+        np.testing.assert_allclose(result.values, np.c_[mean[:, :0:-1].conj(), mean])
+
+
 @pytest.mark.parametrize("xi,observable", [(0.0, "pdf"), (0.25, "gpd")])
 def test_pion_gpd_nlo_matching_selects_the_hard_kernel_by_skewness(xi, observable):
     from lamet_agent.kernels import matching_kernel_id

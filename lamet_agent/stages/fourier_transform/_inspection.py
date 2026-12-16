@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from lamet_agent.agent import ToolContext
+from lamet_agent.data import EnsembleData, merge_sample_lineage
 from lamet_agent.kernels.implementation import HBAR_C_GEV_FM
 from lamet_agent.stages._kinematics import _longitudinal_skewness
 from lamet_agent.stages.fourier_transform.physics import (
@@ -133,7 +134,7 @@ def _gpd_signed_pair(
     phase_transfer_gpd: str,
     delta_momentum_gev: float,
 ) -> Any:
-    """Prepare the labeled positive branch and complete its conjugate reflection."""
+    """Combine eligible pion flows at the midpoint before conjugate reflection."""
     if primary.dims != ["z"] or partner.dims != ["z"]:
         raise ValueError("GPD Fourier inputs must have exactly one z dimension")
     if primary.ensemble != partner.ensemble or primary.resample != partner.resample:
@@ -151,9 +152,16 @@ def _gpd_signed_pair(
     primary_values = np.asarray(primary.values)[:, positive_indices].astype(complex)
     partner_values = np.asarray(partner.values)[:, positive_indices].astype(complex)
     phase = np.exp(0.5j * float(delta_momentum_gev) * positive_z / HBAR_C_GEV_FM)[None, :]
+    attrs = dict(primary.attrs, signed_z_completion="gpd_same_flow_conjugation")
     if phase_transfer_gpd == "mid_at_0":
         target = primary_values * phase
         exchanged = partner_values * np.conjugate(phase)
+        if delta_momentum_gev and all(
+            flow.attrs.get("hadron") == "pion" and flow.attrs.get("polarization") == "unpolarized"
+            for flow in (primary, partner)
+        ):
+            attrs.update(merge_sample_lineage(primary, partner), signed_z_completion="gpd_midpoint_average")
+            target = exchanged = 0.5 * (target + exchanged)
     elif phase_transfer_gpd == "barpsi_at_0":
         target = primary_values
         exchanged = partner_values
@@ -170,19 +178,15 @@ def _gpd_signed_pair(
             values.append(np.concatenate([negative, [center], sample_target[1:]]))
         else:
             values.append(np.concatenate([negative, sample_target]))
-    attrs = dict(primary.attrs)
     attrs.update(
         {
             "symmetry": json.dumps({"real": "explicit", "imag": "explicit"}, sort_keys=True),
-            "signed_z_completion": "gpd_same_flow_conjugation",
             "phase_transfer_gpd": phase_transfer_gpd,
             "hermitian_partner_id": str(partner.attrs.get("correlator_id", partner.name or "")),
             "delta_momentum_gev": float(delta_momentum_gev),
             "gpd_completion_mode": "paired_flow",
         }
     )
-    from lamet_agent.data import EnsembleData
-
     return EnsembleData(
         primary.ensemble,
         primary.resample,

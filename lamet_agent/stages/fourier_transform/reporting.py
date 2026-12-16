@@ -464,6 +464,9 @@ def _report_lines(records: tuple[StageReportRecord, ...], artifact_directory: Pa
                         "| GPD phase transfer / completion | "
                         f"`{attrs.get('phase_transfer_gpd', 'n/a')}` / "
                         f"`{attrs.get('gpd_completion_mode', 'n/a')}` |",
+                        *([r"| Pion midpoint average per replica | $h(z)=[e^{i\phi}h_\xi(z)+e^{-i\phi}h_{-\xi}(z)]/2$, "
+                           r"$\phi=(P_f^z-P_i^z)z/(2\hbar c)$; $h(-z)=h(z)^*$ before tail fitting. |"]
+                          if attrs.get("signed_z_completion") == "gpd_midpoint_average" else []),
                         "| GPD case coverage | "
                         f"`{attrs.get('gpd_case_coverage', 'n/a')}`; "
                         f"{attrs.get('gpd_case_count', 'n/a')} cases |",

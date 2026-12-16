@@ -157,7 +157,7 @@ INPUT_RULES = (
     Recommends("", "real_projection", physics="For a TMDWF imaginary projection, combine with its paired real Fourier output.", default=None),
     Value("real_projection", str, physics="Earlier native real-projection Fourier job ID."),
     Depends("", "input", physics="One coordinate-space matrix element on a nonnegative-z or signed-z grid supplies the resampled signal and provenance; PDF/DA nonnegative data use real-even/imaginary-odd completion, while a non-forward GPD can use an exchanged-flow partner for explicit signed-z completion. For measured signed-z GPD input, phase_transfer_gpd records the source endpoint phase; if absent, the existing raw-input default is barpsi_at_0."),
-    Recommends("", "hermitian_partner", physics="Optional exchanged-flow input for a non-forward GPD; its source and sink momenta are reversed relative to input so Hermiticity supplies the negative-z branch.", default=None),
+    Recommends("", "hermitian_partner", physics="Exchanges source and sink momenta. For unpolarized pion tails at nonzero skewness, mid_at_0 averages the two rephased flows per replica before conjugate reflection.", default=None),
     Value("hermitian_partner", (str, dict), physics="Upstream job id or external-file object for the exchanged GPD flow; the data must share ensemble, resampling, fm z grid, and compatible samples with input."),
     Source("input", physics="The input may reference an upstream renormalization job or an external file obeying the same coordinate-space data and metadata contract."),
 )
