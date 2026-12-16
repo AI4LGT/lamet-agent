@@ -928,7 +928,8 @@ def test_renormalization_report_uses_physical_labels_and_fit_figures(tmp_path: P
     assert "| job | artifact |" not in text
 
 
-def test_fourier_stage_report_contains_tail_and_selection(tmp_path: Path) -> None:
+@pytest.mark.parametrize("multichannel", [False, True])
+def test_fourier_stage_report_contains_tail_and_selection(tmp_path: Path, multichannel: bool) -> None:
     from lamet_agent.stages.fourier_transform.reporting import write_stage_report
 
     stage = tmp_path / "03_fourier_transform"
@@ -982,6 +983,8 @@ def test_fourier_stage_report_contains_tail_and_selection(tmp_path: Path) -> Non
         "diagnostics": diagnostics,
         "artifacts": ["output.nc", "diagnostics/candidates.json", "diagnostics/ranges.json"],
     }
+    if multichannel:
+        diagnostics["channel_count"] = 2
     record = _record(stage, "ft", params=params, output=output, summary=summary)
     (record.artifact_directory / "diagnostics" / "candidates.json").write_text(
         json.dumps(
@@ -1029,7 +1032,11 @@ def test_fourier_stage_report_contains_tail_and_selection(tmp_path: Path) -> Non
     assert "Projection and Field Definitions" in text
     assert "Tail posterior parameters" in text
     assert "Range-selection fits" in text
-    assert "ATTENTION: no center model passed `q_min`" in text
+    if multichannel:
+        assert "at least one GPD channel did not reach `q_min`" in text
+        assert "after the allowed recommendation attempts" not in text
+    else:
+        assert "ATTENTION: no center model passed `q_min`" in text
     real_svg = (stage / "plots" / "fourier_overview_real.svg").read_text(encoding="utf-8")
     imag_svg = (stage / "plots" / "fourier_overview_imag.svg").read_text(encoding="utf-8")
     assert "FillBetweenPolyCollection" in real_svg
@@ -1367,6 +1374,22 @@ def test_gpd_stage_overlay_prefers_downstream_output_component(tmp_path: Path, m
     assert [layout["ylabel"] for layout in layouts] == ["Re quasi GPD", "Im quasi GPD"]
     assert "fourier_overview_real.pdf" in "".join(lines)
     assert "fourier_overview_imag.pdf" in "".join(lines)
+
+    output.array.attrs["output_component"] = "re"
+    imag = output.copy()
+    imag.array.data *= 1j
+    imag.array.attrs.update(output_component="im", t_gev2=-0.4, momentum_gev=1.8)
+    other = StageReportRecord("nonzero", {}, {}, imag, record.summary, tmp_path)
+    layouts.clear()
+    curves.clear()
+    lines = stage_overlay_lines(
+        (record, other), tmp_path, coordinate="x", stem="fourier_overview", xlabel=r"$x$",
+        ylabel="quasi GPD", separate_zero_transfer=True,
+    )
+    assert len(curves) == len(layouts) == 2
+    assert "$P_z=1.20" in curves[0][2] and "$P_z=1.80" in curves[1][2]
+    assert "fourier_overview_q2_zero_real.pdf" in "".join(lines)
+    assert "fourier_overview_q2_nonzero_imag.pdf" in "".join(lines)
 
 
 def test_matching_stage_report_embeds_shipped_kernel_document(tmp_path: Path) -> None:

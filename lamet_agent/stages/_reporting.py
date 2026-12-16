@@ -201,45 +201,28 @@ def stage_overlay_lines(
             for record in usable
         ),
     )
-    plot_groups = []
-    if separate_q2:
-        for label, q2_label, records_by_q2 in (
-            ("zero", "$Q^2=0$", q2_zero_records),
-            ("nonzero", "$Q^2\\ne0$", q2_nonzero_records),
-        ):
-            groups = overlay_groups(records_by_q2, limit=channel_group_limit)
-            plot_groups.extend(
-                (f"_q2_{label}", q2_label, index, group, len(groups))
-                for index, group in enumerate(groups, start=1)
-            )
-    else:
-        groups = overlay_groups(usable, limit=channel_group_limit)
-        plot_groups.extend(
-            ("", "", index, group, len(groups)) for index, group in enumerate(groups, start=1)
-        )
-    available_components = set()
+    partitions = (
+        (("_q2_zero", "$Q^2=0$", q2_zero_records), ("_q2_nonzero", "$Q^2\\ne0$", q2_nonzero_records))
+        if separate_q2 else (("", "", usable),)
+    )
+    components_by_job = {}
+    gpd_boosts = {}
     for record in usable:
         attrs = output_attrs(record)
-        component = attrs.get("output_component", attrs.get("fitting_component"))
         is_gpd = str(attrs.get("target_observable", "")).lower() == "gpd"
+        momentum = attrs.get("momentum_gev")
+        if is_gpd and isinstance(momentum, Real) and math.isfinite(momentum):
+            gpd_boosts[record.job_id] = momentum
+        component = attrs.get("output_component", attrs.get("fitting_component"))
+        values = record.output.values
+        parts = ("real", "imag") if np.iscomplexobj(values) else ("real",)
         if is_gpd and component in {"re", "im"}:
-            if np.iscomplexobj(record.output.values):
-                unfit = record.output.imag if component == "re" else record.output.real
-                available_components.add(component if np.all(unfit.values == 0) else "both")
-            else:
-                available_components.add(component)
-        elif np.iscomplexobj(record.output.values):
-            available_components.add("both")
-        else:
-            available_components.add("re")
-    complex_output = len(available_components) > 1 or "both" in available_components
-    components = (
-        (("real", "Re"), ("imag", "Im"))
-        if complex_output
-        else (("imag", "Im"),)
-        if available_components == {"im"}
-        else (("real", "Re"),)
-    )
+            unfit = values.imag if component == "re" else values.real
+            if not np.iscomplexobj(values) or not np.any(unfit):
+                parts = ("real",) if component == "re" else ("imag",)
+        components_by_job[record.job_id] = parts
+    available = set().union(*components_by_job.values())
+    show_boost = coordinate in {"z", "x"} and len(set(gpd_boosts.values())) > 1
     draw = errorband if band else errorline
     lines: list[str] = (
         [
@@ -250,28 +233,27 @@ def stage_overlay_lines(
         if separate_q2
         else []
     )
-    for component, suffix in components:
+    for component, suffix in (("real", "Re"), ("imag", "Im")):
+        if component not in available:
+            continue
         if isinstance(ylabel, Mapping):
             axis_ylabel = str(ylabel[component])
             caption = suffix or axis_ylabel
         else:
             axis_ylabel = f"{suffix} {ylabel}".strip()
             caption = suffix or ylabel
-        suffix_name = f"_{component}" if complex_output else ""
+        suffix_name = f"_{component}" if len(available) > 1 else ""
+        plot_groups = []
+        for plot_suffix, q2_label, records_by_q2 in partitions:
+            selected = [record for record in records_by_q2 if component in components_by_job[record.job_id]]
+            groups = overlay_groups(selected, limit=channel_group_limit)
+            plot_groups.extend(
+                (plot_suffix, q2_label, index, group, len(groups)) for index, group in enumerate(groups, start=1)
+            )
         for plot_suffix, q2_label, group_index, group, group_count in plot_groups:
             start_plot()
             series_index = 0
             for record in group:
-                attrs = output_attrs(record)
-                fitted_component = attrs.get("output_component", attrs.get("fitting_component"))
-                if str(attrs.get("target_observable", "")).lower() == "gpd" and fitted_component in {"re", "im"}:
-                    selected_component = "real" if fitted_component == "re" else "imag"
-                    if np.iscomplexobj(record.output.values):
-                        unfit = record.output.imag if fitted_component == "re" else record.output.real
-                        if np.all(unfit.values == 0) and component != selected_component:
-                            continue
-                    elif component != selected_component:
-                        continue
                 channel_dims = [dim for dim in record.output.dims if dim != coordinate]
                 channel_indices = np.ndindex(tuple(len(record.output.coords[dim]) for dim in channel_dims))
                 for channel_index in channel_indices:
@@ -300,6 +282,8 @@ def stage_overlay_lines(
                             fallback=record.job_id,
                             coordinate=coordinate,
                         )
+                    if show_boost and record.job_id in gpd_boosts and gpd_boosts[record.job_id] != 0.0:
+                        label += rf", $P_z={gpd_boosts[record.job_id]:.2f}\,\mathrm{{GeV}}$"
                     if channel_label:
                         label = f"{label}, {channel_label}"
                     for segment_index, indices in enumerate(segments):

@@ -158,7 +158,7 @@ def _method_text(records: tuple[StageReportRecord, ...]) -> list[str]:
         elif strategy == "self_renormalization":
             title = f"Self-renormalization ({scheme_label} prescription)"
             formula = _SELF_HYBRID if scheme == "hybrid" else _SELF_MSBAR if scheme == "msbar" else _SELF_RATIO
-        elif strategy in {"external_factor", "external_denominator"} and scheme == "ri_mom":
+        elif scheme == "ri_mom":
             title = "RI/MOM renormalization with an external Z(z) table"
             conjugates = {
                 bool(record.params.get("conjugate", True))
@@ -169,8 +169,9 @@ def _method_text(records: tuple[StageReportRecord, ...]) -> list[str]:
             operation = "conj(X_bare)" if conjugate else "X_bare"
             formula = (
                 f"Each sample is multiplied by the supplied complex factor, X_R(z) = {operation} Z(z), "
-                "using integer z/a coordinates. The output keeps the target/table overlap; uncertainties "
-                "listed for Z are not propagated. The RI'/MOM subtraction point is reported in the job settings "
+                "using integer z/a coordinates. Every target coordinate retained after the optional cutoff must "
+                "match a table row. Uncertainties listed for Z are not propagated. "
+                "The RI'/MOM subtraction point is reported in the job settings "
                 "as dimensionless a*mu_R and a*p_z^R; it is not inferred from the output momentum."
             )
         else:
@@ -441,32 +442,17 @@ def _grouped_overlay_lines(records: tuple[StageReportRecord, ...], artifact_dire
         spacing = record.output.ensemble.a_s
         if isinstance(spacing, (int, float)) and not isinstance(spacing, bool) and math.isfinite(float(spacing)):
             by_spacing.setdefault(round(float(spacing), 12), []).append(record)
-    spacing_groups = [(spacing, group) for spacing, group in sorted(by_spacing.items()) if len(group) >= 2]
-    if spacing_groups:
-        lines.extend(["### Fixed lattice spacing", ""])
-        for spacing, group in spacing_groups:
-            lines.extend(
-                stage_overlay_lines(
-                    tuple(group), artifact_directory, coordinate="z",
-                    stem=f"renormalized_a{_float_slug(spacing)}fm",
-                    ylabel=RENORMALIZED_MATRIX_ELEMENT_LABELS,
-                    xlabel=Z_FM_LABEL,
-                    series_label=_combined_series_label,
-                    legend_below=all(
-                        str(output_attrs(record).get("target_observable", "")).lower() == "gpd"
-                        for record in group
-                    ),
-                    separate_zero_transfer=True,
-                )
-            )
-
+    spacing_groups = [
+        (f"renormalized_a{_float_slug(spacing)}fm", group)
+        for spacing, group in sorted(by_spacing.items()) if len(group) >= 2
+    ]
     by_momentum: dict[tuple[str, object], list[StageReportRecord]] = {}
     for record in apply_records:
         key = _momentum_key(record)
         if key is not None:
             by_momentum.setdefault(key, []).append(record)
     momentum_groups = [
-        group
+        (f"discrete_effect_{_momentum_stem(group[0])}", group)
         for _key, group in sorted(by_momentum.items(), key=lambda item: str(item[0]))
         if len({
             round(float(record.output.ensemble.a_s), 12)
@@ -476,13 +462,17 @@ def _grouped_overlay_lines(records: tuple[StageReportRecord, ...], artifact_dire
             and math.isfinite(float(record.output.ensemble.a_s))
         }) >= 2
     ]
-    if momentum_groups:
-        lines.extend(["### Fixed momentum: lattice-spacing dependence", ""])
-        for group in momentum_groups:
+    for title, groups in (
+        ("### Fixed lattice spacing", spacing_groups),
+        ("### Fixed momentum: lattice-spacing dependence", momentum_groups),
+    ):
+        if groups:
+            lines.extend([title, ""])
+        for stem, group in groups:
             lines.extend(
                 stage_overlay_lines(
                     tuple(group), artifact_directory, coordinate="z",
-                    stem=f"discrete_effect_{_momentum_stem(group[0])}",
+                    stem=stem,
                     ylabel=RENORMALIZED_MATRIX_ELEMENT_LABELS,
                     xlabel=Z_FM_LABEL,
                     series_label=_combined_series_label,

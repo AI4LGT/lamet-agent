@@ -110,21 +110,15 @@ class Manifest:
         self.path = Path(self.path).expanduser().resolve()
         if not isinstance(self.document, dict):
             raise TypeError("Manifest document must be a JSON object")
-        self.document = copy.deepcopy(self.document)
-        # Resolve the legacy spelling once so contract evaluation, systematic
-        # expansion, and every derived Job use the canonical strategy name.
+        # Only the renormalization block can contain the legacy strategy spelling.
         stages = self.document.get("stages")
-        if isinstance(stages, Mapping):
-            renormalization = stages.get("renormalization")
-            if isinstance(renormalization, Mapping):
-                defaults = renormalization.get("defaults")
-                if isinstance(defaults, dict) and defaults.get("strategy") == "external_denominator":
-                    defaults["strategy"] = "external_factor"
-                jobs = renormalization.get("jobs")
-                if isinstance(jobs, list):
-                    for job in jobs:
-                        if isinstance(job, dict) and job.get("strategy") == "external_denominator":
-                            job["strategy"] = "external_factor"
+        if isinstance(stages, Mapping) and isinstance(stages.get("renormalization"), dict):
+            block = copy.deepcopy(stages["renormalization"])
+            self.document = {**self.document, "stages": {**stages, "renormalization": block}}
+            jobs = block.get("jobs")
+            for spec in [block.get("defaults"), *(jobs if isinstance(jobs, list) else ())]:
+                if isinstance(spec, dict) and spec.get("strategy") == "external_denominator":
+                    spec["strategy"] = "external_factor"
         if self._has_systematics is None:
             declarations = self.document.get("systematics")
             self._has_systematics = isinstance(declarations, Mapping) and any(
