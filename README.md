@@ -70,7 +70,6 @@ lamet-agent run examples/pion_pdf_cg_manifest.json \
 | `examples/pion_pdf_gi_manifest.json`         | Gauge-invariant pion PDF.                                      | [data_pion_pdf_gi.zip](https://download:protonpdf@149.28.115.134:43999/data_pion_pdf_gi.zip)[^1]         |
 | `examples/pion_da_gi_manifest.json`          | Gauge-invariant pion DA with systematic variants.              | [data_pion_da_gi.zip](https://download:protonpdf@149.28.115.134:43999/data_pion_da_gi.zip)[^2]           |
 | `examples/kaon_da_gi_manifest.json`          | Gauge-invariant kaon DA with systematic variants.              | [data_kaon_da_gi.zip](https://download:protonpdf@149.28.115.134:43999/data_kaon_da_gi.zip)[^2]           |
-| `examples/c32p23_native_p4_p1_2_b1.json`     | C32P23 bootstrap TMDWF through correlator, renormalization, and Fourier stages. | External C32P23 data; see `notes/cs_kernel_gi.md`. |
 | `examples/cs_kernel.json`                    | C32P23 GI CSK recipe using the native pipeline and pairwise soft analysis. | External C32P23 bootstrap HDF5. |
 
 Other example archives are on the same host; pick the zip that matches the
@@ -253,7 +252,7 @@ The NLL example explicitly selects `infrared_policy="reference_quad"` to diagnos
 the historical integral. Pole-crossing quadrature returns are flagged and do not
 establish controlled infrared accuracy. An explicit `freeze` scale-floor policy
 is available as an alternative; strict `error` remains the default.
-Its explicit Gaussian priors use the [shared prior interface](docs/fit-priors.md)
+Its explicit Gaussian priors use the shared prior interface
 and are reused for every jackknife fit. Historical WF time windows corresponding
 to the packet's saved intermediate results are authored per longitudinal separation. Independent configuration groups
 use block jackknife propagation while shared factors retain their correlations.
@@ -262,9 +261,7 @@ including a separate review pinned to the supplied v5 paper. Low-Q FF fits,
 soft momentum dependence and large-distance uncertainties remain documented limitations.
 The earlier bootstrap domain failure is retained as historical validation evidence.
 See [TMD analysis](notes/tmd-analysis.md) for normalization, sampling lineage,
-off-axis geometry, numerical domains, and stage-by-stage debugging, and
-[reference comparison](docs/tmd-reference-comparison.md) for stage-by-stage
-comparisons with the saved `data_pion_tmd_cg` results and the stated NLL limitations.
+off-axis geometry, numerical domains, and stage-by-stage debugging.
 
 Architecture, file ownership, and contributor workflows are documented in
 [`DEVELOPMENT.md`](DEVELOPMENT.md).
@@ -331,8 +328,7 @@ difference `data_dof`, separately from the fitter's Bayesian `dof`.
 The tail mass gap `Lambda + Lambda0_gev` has a default Gaussian prior
 `0.5 +/- 0.3 GeV` and a hard positive domain (`> 0 GeV`). The width is in
 physical GeV, and the mass-gap prior remains fixed during posterior-prior
-refinement. See [Fourier priors](docs/fit-priors.md#fourier-tails) for the
-residual-parameter convention and Python overrides.
+refinement.
 The bound concerns |z| in the fitted tail; measured short-distance data remain
 in the Fourier transform. The current `strategy="tmd"` direct/tapered TMDWF
 and TMDPDF transforms do not fit a tail and therefore have no `zmin_fm` cut.
@@ -343,9 +339,7 @@ is no longer part of the tail-range policy. Fourier fits require an explicit
 `sample_error_mode` consistent with the manifest. The pion PDF manifests
 `pion_pdf_gi_manifest.json`, `pion_pdf_cg_manifest.json`, and
 `pion_pdf_cg_3to3_manifest.json` use `variance`; the Lanczos manifest
-`pion_pdf_cg_lanczos_manifest.json` uses `covariance`. See the
-[DA/PDF/GPD/TMD test reports](docs/fourier-tail-test-reports.md)
-for numerical checks and the current TMD limitations.
+`pion_pdf_cg_lanczos_manifest.json` uses `covariance`.
 
 ## Intermediate Data (NetCDF)
 
@@ -464,9 +458,7 @@ input-file conventions.
 
 Correlator, self-renormalization, and extrapolation fits accept partial named
 Gaussian overrides as gvar strings, for example `"priors": {"E0": "0.3(0.1)"}`.
-Missing parameters keep their defaults and unused names are ignored. See
-[Configurable fit priors](docs/fit-priors.md) for stage-specific names and units,
-replica-prior choices, and fully authored two-point fit examples.
+Missing parameters keep their defaults and unused names are ignored.
 
 Unknown fields, invalid choices, broken input roles, duplicate ids, forward job
 references, missing paths, and cross-parameter inconsistencies are rejected.
@@ -655,17 +647,14 @@ regulator defaults, scale guards, and the finite-cut matching limitation.
 ### Residual GI TMD renormalization
 
 Extract and apply a single-spacing residual `Z_O` after Wilson-loop division with
-`strategy="tmd_zo"`. See [the TMD Z_O guide](docs/tmd-zo-extraction.md) for the
-NLO and notebook NNLO boundary coefficients, order-matched NLL/NNLL RGR evolution,
-normalization contract, correlated averaging and scale variations.
+`strategy="tmd_zo"`. See the [kernel notes](lamet_agent/kernels/tmd/zo.md) for the boundary coefficients and evolution.
 
 ## Single-spacing collinear renormalization
 
 The renormalization stage supports `strategy: "single_spacing_self_renormalization"`
 for gauge-invariant gamma-t quark PDFs and GPDs, following arXiv:2312.10829.
 Fit a zero-momentum PDF reference at one lattice spacing, then apply the
-sample-bearing mass subtraction in the hybrid-ratio scheme. See
-[the prescription, inputs, and manifest example](docs/single-spacing-self-renormalization.md).
+sample-bearing mass subtraction in the hybrid-ratio scheme.
 
 ### Proton GI GPD at Q200
 
@@ -706,6 +695,4 @@ model-backed Review with a configured provider, replace `--offline` with
 `--provider claude` or another supported provider. Provider-backed Review uses
 the selected provider to interpret the run evidence.
 
-To prepare a case-1 manifest, run `python scripts/prepare_proton_gpd_gi.py
---data data_proton_gpd_gi --output runs/q200-case1 --cases 1`. See the
-[Q200 conventions and archival checks](notes/gpd.md#q200-proton-gi-workflow).
+See the [Q200 conventions and archival checks](notes/gpd.md#q200-proton-gi-workflow).

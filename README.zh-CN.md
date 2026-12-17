@@ -61,7 +61,6 @@ lamet-agent run examples/pion_pdf_cg_manifest.json \
 | `examples/pion_pdf_gi_manifest.json`         | Gauge-invariant pion PDF。                                     | [data_pion_pdf_gi.zip](https://pan.baidu.com/s/1I31_YJMbrkmShYgDRsXGtw?pwd=AI4L)[^1]         |
 | `examples/pion_da_gi_manifest.json`          | Gauge-invariant pion DA，包含系统学变体。                       | [data_pion_da_gi.zip](https://pan.baidu.com/s/1I31_YJMbrkmShYgDRsXGtw?pwd=AI4L)[^2]          |
 | `examples/kaon_da_gi_manifest.json`          | Gauge-invariant kaon DA，包含系统学变体。                       | [data_kaon_da_gi.zip](https://pan.baidu.com/s/1I31_YJMbrkmShYgDRsXGtw?pwd=AI4L)[^2]          |
-| `examples/c32p23_native_p4_p1_2_b1.json`     | C32P23 bootstrap TMDWF：关联函数、重整化和 Fourier stages。     | 外部 C32P23 数据；见 `notes/cs_kernel_gi.md`。 |
 | `examples/cs_kernel.json`                    | 使用 native pipeline 和 pairwise soft analysis 的 C32P23 GI CSK recipe。 | 外部 C32P23 bootstrap HDF5。 |
 
 这些 zip 都在[百度网盘](https://pan.baidu.com/s/1I31_YJMbrkmShYgDRsXGtw?pwd=AI4L)的 `data_lamet_agent.zip` 里。请选择与该 manifest 所使用的 `data_*` 目录相匹配的 zip 文件（`data_pion_pdf_cg`、`data_pion_pdf_gi`、`data_pion_da_gi`、`data_kaon_da_gi`）。
@@ -200,7 +199,7 @@ Sudakov kernel、40 个端点肩部拟合点、100 个中央插值点，以及
 NLL 示例显式选择 `infrared_policy="reference_quad"`，用于复现并诊断历史积分；
 穿越耦合 pole 的数值返回会记录警告，不能据此宣称红外积分受控。
 另可显式选择带尺度下限的 `freeze`，默认 `error` 会拒绝穿越 pole。
-示例通过[统一 prior 接口](docs/fit-priors.md)显式指定 Gaussian prior，
+示例通过统一 prior 接口显式指定 Gaussian prior，
 每个 jackknife 拟合复用原始 prior，并显式指定与数据包中间结果对应的历史逐 z WF 时间窗。
 所有 ensemble 格距保持 `0.06 fm`；off-axis 信息由动量向量和分离方向描述。
 配置组内共享 leave-one-out 样本，独立组以分块 jackknife 传播误差，保留共享因子的关联。
@@ -209,8 +208,6 @@ NLL 示例显式选择 `infrared_policy="reference_quad"`，用于复现并诊�
 FF 低 Q、soft 动量依赖和大横向距离误差仍是明确保留的限制。
 此前 bootstrap 在 `bT/a=18` 的对数定义域问题作为历史诊断保留。
 归一化约定、输出范围及逐 stage 调试方法见 [TMD 分析说明](notes/tmd-analysis.md)。
-与 `data_pion_tmd_cg` 原始保存结果的逐阶段对照及 NLL 限制见
-[参考结果比较](docs/tmd-reference-comparison.md)。
 
 架构、文件所有权和贡献者工作流记录在 [`DEVELOPMENT.md`](DEVELOPMENT.md) 中。
 
@@ -318,7 +315,7 @@ loader 接受 JSON 和 JSONC 注释。当前 manifest envelope 为：
 
 对于使用 descriptor JSON record 的关联函数输入，请参阅[标准关联函数 HDF5 格式](#标准关联函数-hdf5-格式)中的输入文件约定。
 
-关联函数拟合、自重整化拟合和外推拟合支持按参数名配置 gvar 字符串先验（如 `"priors": {"E0": "0.3(0.1)"}`）。缺项沿用原有默认值，多余项忽略。各模型的参数名、单位、重采样先验模式和完整两点拟合示例见[可配置拟合先验](docs/fit-priors.md)。
+关联函数拟合、自重整化拟合和外推拟合支持按参数名配置 gvar 字符串先验（如 `"priors": {"E0": "0.3(0.1)"}`）。缺项沿用原有默认值，多余项忽略。
 
 未知字段、无效选项、损坏的 input roles、重复 id、向前 job 引用、缺失路径以及跨参数不一致都会被拒绝。
 

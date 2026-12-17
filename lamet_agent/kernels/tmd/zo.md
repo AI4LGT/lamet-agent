@@ -44,8 +44,6 @@ the closed principal-polylogarithm same-side remainder (`qTMDNNLOClosed-2`).
 `order="nnlo"` uses its fixed-order coefficient; `order="nnlo_rgr"` evolves
 that NNLO boundary with the three-loop beta function and three-loop endpoint
 anomalous dimension (NNLL evolution). This source is separate from arXiv:2412.19988.
-See `docs/tmd-zo-extraction.md` for the subtraction, analytic evaluation,
-fixed-flavor conventions, and massless pure-DR limitations.
 
 
 

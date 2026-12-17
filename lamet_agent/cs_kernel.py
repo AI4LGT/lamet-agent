@@ -113,7 +113,11 @@ def read_settings(recipe, path):
     if not isinstance(recipe.get("matching"), dict):
         raise ValueError("CS_kernel requires matching parameters")
     source = (path.parent / recipe["two_point_h5"]).resolve(strict=True)
-    template = (path.parent / recipe["native_template"]).resolve(strict=True)
+    template = recipe["native_template"]
+    if isinstance(template, str):
+        template = json.loads((path.parent / template).read_text(encoding="utf-8"))
+    if not isinstance(template, dict):
+        raise ValueError("native_template must be a template object or a JSON file path")
     output = (path.parent / recipe["output_directory"]).resolve()
     distances = recipe["b_lattice"]
     if (
@@ -161,8 +165,7 @@ def build_manifest(recipe, path, *, work_directory=None):
     """Compile an ordered native four-stage graph; each (Pz,b) is fitted only once."""
     from lamet_agent.manifest import load_manifest
 
-    source, template, output, distances, pairs, momenta, count = read_settings(recipe, path)
-    native = json.loads(template.read_text(encoding="utf-8"))
+    source, native, output, distances, pairs, momenta, count = read_settings(recipe, path)
     root = (work_directory or output) / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     root.mkdir(parents=True, exist_ok=False)
     doc = copy.deepcopy(native)

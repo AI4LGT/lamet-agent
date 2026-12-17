@@ -6,8 +6,6 @@ extension protocols, and ends with the expected change and verification
 workflow. Installation, command-line use, manifests, and data formats are
 documented in [`README.md`](README.md).
 
-Prior configuration, model parameter lists, and correlator-specific controls
-are documented in [Configurable fit priors](docs/fit-priors.md).
 `stages/_priors.py` parses gvar strings and merges named Gaussian overrides independently
 of the model. Stage code owns default priors, units, transformations, and
 posterior transfer; missing defaults retain their original covariance, while
@@ -1044,8 +1042,7 @@ axis distinguishes the GeV-valued masses from multi-spacing `(a,z)` factors.
 Application verifies the reference sample/grid fingerprint, ensemble, operator
 scope and replica lineage before aligning independent jackknife groups.
 The authored OPE points determine the result; the optional scan is diagnostic.
-See `docs/single-spacing-self-renormalization.md` for the public contract and
-`tests/unit/test_single_spacing_renormalization.py` for the physical invariants.
+See `tests/unit/test_single_spacing_renormalization.py` for the physical invariants.
 
 The single-spacing fit has no Gaussian-prior interface; its contract must not
 inherit multi-spacing `priors`, `LambdaQCD_gev`, `d`, or `zR` parameters. Its
