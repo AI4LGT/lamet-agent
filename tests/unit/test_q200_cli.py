@@ -64,7 +64,8 @@ def test_q200_cli(tmp_path, monkeypatch, archived_plan, paired_window, legacy_bo
     selected = [r for r in records if r["selectors"]["gpd_case"] in (1, 2)]
     rng = np.random.default_rng(2026)
     ids = [f"synthetic-{index}" for index in range(269)]
-    indices = rng.integers(0, 269, (100, 269))
+    document["metadata"]["samples"] = 8
+    indices = rng.integers(0, 269, (document["metadata"]["samples"], 269))
     metadata = output / selected[0]["selectors"]["configuration_ids_from"]["json"]
     metadata.parent.mkdir(parents=True)
     draws = {"configuration_ids": ids, "indices": indices.tolist()}
@@ -81,6 +82,8 @@ def test_q200_cli(tmp_path, monkeypatch, archived_plan, paired_window, legacy_bo
                 if dataset not in handle:
                     handle[dataset] = np.exp(-0.3 * np.arange(16)[:, None]) * rng.uniform(0.9, 1.1, (16, 269))
             else:
+                # Preserve the explicit current metadata of the synthetic Q200 fixture.
+                record["current"].update(kernel_operator="gt", renormalization_scheme="bare")
                 for projection in record["coords"]["projection"]:
                     leaf = dataset.format(stout=5, projection=projection)
                     handle[leaf] = rng.normal(0, 0.01, (11, 21, 269)) + 0.02j * rng.normal(size=(11, 21, 269))
@@ -95,7 +98,6 @@ def test_q200_cli(tmp_path, monkeypatch, archived_plan, paired_window, legacy_bo
     z_table.parent.mkdir(parents=True)
     np.savetxt(z_table, np.column_stack([np.full(19, 3.8), np.arange(19), np.ones(19), np.zeros(19)]))
     if paired_window:
-        document["metadata"]["samples"] = 8
         pair = {"initial": {"tmin": 3, "tmax": 10}, "final": {"tmin": 4, "tmax": 10}}
         document["stages"]["correlator_analysis"]["jobs"][0]["pt2_windows_non_forward"] = [pair]
     agent_review = not archived_plan and not paired_window
