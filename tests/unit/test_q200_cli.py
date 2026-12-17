@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import runpy
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -55,113 +54,46 @@ def review_backend(output, document):
 )
 def test_q200_cli(tmp_path, monkeypatch, archived_plan, paired_window, legacy_bootstrap_metadata):
     repo = Path(__file__).resolve().parents[2]
-    module = runpy.run_path(str(repo / "scripts" / "prepare_proton_gpd_gi.py"))
-    data_root = tmp_path / "data_proton_gpd_gi"
-    correlators = data_root / "correlators"
-    base = correlators / "ETMC_L32T64_m260"
-    case = base / "case1"
-    for path in (case / "2pt", case / "3pt", base / "2pt", correlators / "renormalization"):
-        path.mkdir(parents=True)
-    ids = [f"synthetic-{index}" for index in range(269)]
-    rng = np.random.default_rng(2026)
-    indices = rng.integers(0, 269, (100, 269))
-    n_t = 16
-    initial, final = [2, 0, 3], [0, 0, 3]
-    metadata = {
-        "selections": {"Q200": {
-            "configuration_ids": ids,
-            "cases": {
-                "case1": {"Pi": initial, "Pf": final},
-                "case2": {"Pi": [-2, 0, 3], "Pf": final},
-            },
-        }},
-        "bootstrap_index": {"configuration_ids": ids, "indices": indices.tolist()},
-    }
-    (correlators / "metadata.json").write_text(json.dumps(metadata))
-    records = []
-    for name, dataset, filename, momentum in [
-        ("source", "source/case1/Pi=+2_+0_+3", base / "2pt" / "proton_2pt.h5", initial),
-        ("sink", "P3/cfg269_86764912", case / "2pt" / "sink_2pt.h5", final),
-    ]:
-        with h5py.File(filename, "w") as handle:
-            handle[dataset] = np.exp(-0.3 * np.arange(n_t)[:, None]) * rng.uniform(0.9, 1.1, (n_t, 269))
-        records.append({
-            "id": name, "path": str(filename), "dataset": dataset, "correlator_type": "two_point",
-            "source_momentum": momentum, "sink_momentum": momentum, "current": None,
-            "dataset_dims": ["t", "configuration"], "dims": ["configuration", "t"],
-            "coords": {"t": list(range(n_t))}, "source_sink_separation": None,
-        })
-    filename = case / "3pt" / "proton_3pt.h5"
-    with h5py.File(filename, "w") as handle:
-        for gamma in ("g0", "g1", "g2", "g3"):
-            for flavor in ("u", "d"):
-                for direction in ("plus", "minus"):
-                    dataset = f"3pt/stout{{stout}}/proj{{projection}}/{gamma}/Pi=+2_+0_+3/{flavor}/{direction}"
-                    for projection in (4, 5, 6, 13):
-                        raw = rng.normal(0, 0.01, (11, 21, 269)) + 0.02j * rng.normal(size=(11, 21, 269))
-                        handle[dataset.format(stout=5, projection=projection)] = raw
-                    records.append({
-                        "id": f"{gamma}_{flavor}_{direction}", "path": str(filename), "dataset": dataset,
-                        "correlator_type": "three_point", "source_momentum": initial, "sink_momentum": final,
-                        "dataset_dims": ["tau", "z", "configuration"], "source_sink_separation": 10,
-                        "dims": ["configuration", "stout", "projection", "tau", "z"],
-                        "coords": {"stout": [0, 5, 10], "projection": [4, 5, 6, 13], "tau": list(range(11)),
-                                   "z": [z if direction == "plus" else -z for z in range(21)]},
-                        "current": {"kernel_operator": "gt", "parton": "quark", "renormalization_scheme": "bare"},
-                    })
-    for record in records:
-        record.update(
-            format="hdf5", count=269, hadron={"name": "nucleon"},
-            ensemble={"series": "synthetic", "id": "q200-test", "a_s": 0.093, "a_t": 0.093,
-                      "L_s": 32, "L_t": 64, "m_pi": 0.26},
-            selectors={"gfix": "GI", "configuration_ids": ids},
-        )
-    (case / "descriptor_cfg269_86764912.json").write_text(json.dumps({"correlators": records}))
-    case2 = base / "case2"
-    case2.mkdir()
-    case2_records = json.loads(json.dumps(records))
-    with h5py.File(base / "2pt" / "proton_2pt.h5", "a") as handle:
-        handle["source/case2/Pi=-2_+0_+3"] = handle["source/case1/Pi=+2_+0_+3"][()]
-    with h5py.File(case / "3pt" / "proton_3pt.h5", "a") as handle:
-        for record in case2_records:
-            if record["correlator_type"] == "two_point":
-                record["id"] = f"case2_{record['id']}"
-                if record["dataset"].startswith("source/"):
-                    record["dataset"] = "source/case2/Pi=-2_+0_+3"
-                    record["source_momentum"] = [-2, 0, 3]
-                    record["sink_momentum"] = [-2, 0, 3]
-                continue
-            old_dataset = record["dataset"]
-            record["dataset"] = old_dataset.replace("Pi=+2_+0_+3", "Pi=-2_+0_+3")
-            record["id"] = f"case2_{record['id']}"
-            record["source_momentum"] = [-2, 0, 3]
-            for projection in (4, 5, 6, 13):
-                old_leaf = old_dataset.format(stout=5, projection=projection)
-                new_leaf = record["dataset"].format(stout=5, projection=projection)
-                handle[new_leaf] = handle[old_leaf][()]
-    (case2 / "descriptor_cfg269_86764912.json").write_text(json.dumps({"correlators": case2_records}))
-    np.savetxt(
-        correlators / "renormalization" / module["Z_TABLE"],
-        np.column_stack([np.full(19, 3.8), np.arange(19), np.ones(19), np.zeros(19)]),
-    )
     output = tmp_path / "run"
-    manifest = module["prepare"](data_root, output, [1, 2], archived_plan=archived_plan)
-    if archived_plan:
-        draws = json.loads((output / "bootstrap_draws.json").read_text())
-        assert draws["configuration_ids"] == ids
-        assert np.array_equal(np.asarray(draws["indices"]), indices)
+    output.mkdir()
+    manifest = output / "proton_gpd_gi_manifest.json"
     descriptor = output / "proton_gpd_gi_correlators.json"
-    document = json.loads(descriptor.read_text())
-    for record in document["correlators"]:
-        selectors = record["selectors"]
-        selectors.pop("configuration_ids")
-        selectors["configuration_ids_from"] = {
-            "json": str(correlators / "metadata.json"),
-            "keys": ["selections", "Q200", "configuration_ids"],
-        }
-    descriptor.write_text(json.dumps(document))
-    document = json.loads(manifest.read_text())
-    document["metadata"]["workers"] = 1
+    document = json.loads((repo / "examples" / manifest.name).read_text())
+    document["metadata"].update(root_directory=str(tmp_path), artifacts_directory=str(output / "artifacts"), workers=1)
+    records = json.loads((repo / "examples" / descriptor.name).read_text())["correlators"]
+    selected = [r for r in records if r["selectors"]["gpd_case"] in (1, 2)]
+    rng = np.random.default_rng(2026)
+    ids = [f"synthetic-{index}" for index in range(269)]
+    indices = rng.integers(0, 269, (100, 269))
+    metadata = output / selected[0]["selectors"]["configuration_ids_from"]["json"]
+    metadata.parent.mkdir(parents=True)
+    draws = {"configuration_ids": ids, "indices": indices.tolist()}
+    metadata.write_text(json.dumps({
+        "selections": {"Q200": {"configuration_ids": ids}}, "bootstrap_index": draws,
+    }))
+    for record in selected:
+        path = output / record["path"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with h5py.File(path, "a") as handle:
+            dataset = record["dataset"]
+            if record["correlator_type"] == "two_point":
+                record["coords"]["t"] = list(range(16))
+                if dataset not in handle:
+                    handle[dataset] = np.exp(-0.3 * np.arange(16)[:, None]) * rng.uniform(0.9, 1.1, (16, 269))
+            else:
+                for projection in record["coords"]["projection"]:
+                    leaf = dataset.format(stout=5, projection=projection)
+                    handle[leaf] = rng.normal(0, 0.01, (11, 21, 269)) + 0.02j * rng.normal(size=(11, 21, 269))
+    descriptor.write_text(json.dumps({"correlators": selected}))
+    inputs = document["stages"]["correlator_analysis"]["jobs"][0]["inputs"]
+    inputs["correlators"] = [{"json": str(descriptor), "id": row["id"]} for row in selected]
+    if archived_plan:
+        bootstrap = output / "bootstrap_draws.json"
+        bootstrap.write_text(json.dumps(draws))
+        inputs["bootstrap_metadata"] = {"file": str(bootstrap)}
+    z_table = tmp_path / document["stages"]["renormalization"]["jobs"][0]["inputs"]["z_factor"]["file"]
+    z_table.parent.mkdir(parents=True)
+    np.savetxt(z_table, np.column_stack([np.full(19, 3.8), np.arange(19), np.ones(19), np.zeros(19)]))
     if paired_window:
         document["metadata"]["samples"] = 8
         pair = {"initial": {"tmin": 3, "tmax": 10}, "final": {"tmin": 4, "tmax": 10}}
@@ -174,7 +106,7 @@ def test_q200_cli(tmp_path, monkeypatch, archived_plan, paired_window, legacy_bo
         backend, review_calls, bg_requests = review_backend(output, document)
     if legacy_bootstrap_metadata:
         document["stages"]["correlator_analysis"]["jobs"][0]["inputs"]["bootstrap_metadata"] = {
-            "file": str(correlators / "metadata.json")
+            "file": str(metadata)
         }
     manifest.write_text(json.dumps(document))
     assert cli.main(["validate", str(manifest)]) == 0

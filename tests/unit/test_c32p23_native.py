@@ -9,14 +9,13 @@ import pytest
 from lamet_agent.data import EnsembleData, EnsembleInfo
 from lamet_agent.kernels.implementation import HBAR_C_GEV_FM
 from lamet_agent.parallel.fourier import fourier_transform
-from lamet_agent.cs_kernel import build_manifest
+from lamet_agent.cs_kernel import build_manifest, prepare_channels
 from lamet_agent.stages.correlator_analysis._input import load_descriptor, resample_correlators
 from lamet_agent.stages.correlator_analysis.physics import fit_qda_samples
 from lamet_agent.stages.fourier_transform._inspection import derive_conventions
 from lamet_agent.stages.fourier_transform.physics import complete_signed_z
 from lamet_agent.stages.fourier_transform.physics import combine_tmdwf_transforms, prepare_tmdwf_projection
 from lamet_agent.stages.renormalization._wilson_factor import average_tmdwf_channels, apply_wilson_factor
-from scripts.prepare_c32p23_native import prepare
 
 
 def ensemble(values, coords, attrs, name):
@@ -149,15 +148,7 @@ def test_projection_rejects_missing_channel_or_sample_pairing():
         prepare_projection(inputs, factor, "real")
 
 
-def test_preparation_generates_only_existing_stages_and_preserves_nonzero_phase(tmp_path):
-    from pathlib import Path
-
-    from lamet_agent.manifest import load_manifest
-
-    examples = tmp_path / "examples"
-    examples.mkdir()
-    template = Path(__file__).resolve().parents[2] / "examples/c32p23_native_p4_p1_2_b1_agent.json"
-    (examples / template.name).write_bytes(template.read_bytes())
+def test_prepare_channels_preserves_nonzero_phase(tmp_path):
     source = tmp_path / "data_C32P23/correlators/C32P23/2pt/C32P23_2pt_bootstrap.h5"
     source.parent.mkdir(parents=True)
     with h5py.File(source, "w") as handle:
@@ -170,13 +161,10 @@ def test_preparation_generates_only_existing_stages_and_preserves_nonzero_phase(
                 for z in range(13):
                     handle.create_dataset(f"{prefix}/bT2/zdir{direction}/bz{z}",
                                           data=np.full((15, 6), 0.8 + 0.2j))
-    manifest_path = prepare(tmp_path, 5, 3, -2, 2)
-    manifest = load_manifest(manifest_path)
-    assert not manifest.validate()
-    assert list(manifest.document["stages"]) == ["correlator_analysis", "renormalization", "fourier_transform"]
-    jobs = manifest.document["stages"]["renormalization"]["jobs"]
-    assert jobs[0]["settings"]["b"] == 2 and jobs[1]["inputs"]["denominator"] == "wilson_b2"
-    path = tmp_path / "data_C32P23/native/p5_p1_3_b2/correlators.h5"
+    folder = tmp_path / "inputs"
+    jobs, count = prepare_channels(source, folder, 5, 3, -2, 2)
+    assert len(jobs) == 4 and count == 6
+    path = folder / "correlators.h5"
     with h5py.File(path, "r") as handle:
         for direction in (0, 1):
             angle = 2 * np.pi * (3 - 5 / 2) * np.arange(13) / 32 * (-1)**direction
@@ -185,14 +173,12 @@ def test_preparation_generates_only_existing_stages_and_preserves_nonzero_phase(
             np.testing.assert_array_equal(handle[f"gtg5_d{direction}/local"][()], np.full((6, 15), 2.))
 
 
-def test_cs_kernel_recipe_builds_current_pairwise_stage_graph(tmp_path):
+@pytest.mark.parametrize("external_template", [False, True])
+def test_cs_kernel_recipe_builds_current_pairwise_stage_graph(tmp_path, external_template):
     from pathlib import Path
 
     examples = tmp_path / "examples"
     examples.mkdir()
-    template_name = "c32p23_native_p4_p1_2_b1_agent.json"
-    template = Path(__file__).resolve().parents[2] / "examples" / template_name
-    (examples / template_name).write_bytes(template.read_bytes())
     source = tmp_path / "source.h5"
     with h5py.File(source, "w") as handle:
         handle.attrs.update(resample_mode="bootstrap", bootstrap_samples=4, source_sha256="paired")
@@ -209,6 +195,10 @@ def test_cs_kernel_recipe_builds_current_pairwise_stage_graph(tmp_path):
     recipe_path = examples / "recipe.json"
     recipe = json.loads((Path(__file__).resolve().parents[2] / "examples/cs_kernel.json").read_text())
     recipe.update(two_point_h5="../source.h5", b_lattice=[3], pairs=[[4, 5]], output_directory="../runs")
+    if external_template:
+        template = examples / "template.json"
+        template.write_text(json.dumps(recipe["native_template"]))
+        recipe["native_template"] = template.name
     recipe_path.write_text(json.dumps(recipe))
 
     manifest = build_manifest(recipe, recipe_path, work_directory=tmp_path / "runs")

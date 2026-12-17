@@ -135,7 +135,7 @@ two-point posterior with its original width (`chained_prior_error_scale=1`).
 the explicit chain scale overrides its fallback role. Existing collinear
 examples keep their own settings and defaults.
 
-The example uses the common [prior interface](../docs/fit-priors.md) to specify
+The example uses the common prior interface to specify
 reference priors whose model parameters agree exactly: moving-WF
 `log(dE1)=-1±0.3`, raw `log(overlap0)=-25±5`, both `phi0` components `0±0.5`; the raw
 rest amplitude `0±0.5`; the PDF log gap `0±10`; and the four FF priors.
