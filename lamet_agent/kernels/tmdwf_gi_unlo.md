@@ -18,7 +18,8 @@ multiply the logarithmic or imaginary terms by pi.
 ## Formula and units
 
 Inputs: bT in fm; parton pz, hadron Pz, and mu in GeV; alpha_s dimensionless.
-Use hbar*c = 0.1973269631 GeV fm, as in the supplied `.m`.
+The conversion uses the shared `HBAR_C_GEV_FM` from `kernels/implementation.py`.
+The supplied `.m` uses a slightly different value, so the last digits can differ.
 Define r = pz*bT/(hbar*c), z = r^2/4, b0 = 2 exp(-EulerGamma),
 Lb = log[(bT*mu/(hbar*c*b0))^2], and Lz = log[(2*pz/mu)^2].
 

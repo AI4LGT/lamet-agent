@@ -14,6 +14,7 @@ import gvar as gv
 import numpy as np
 
 from lamet_agent.data import EnsembleData
+from lamet_agent.kernels.implementation import HBAR_C_GEV_FM
 from lamet_agent.parallel import nonlinear_fit
 from lamet_agent.parallel._pool import _ParallelPool
 
@@ -179,7 +180,7 @@ def fit_tmdwf_samples(
             conditioning = {}
             # Positive energies and overlaps remove the spectral sign ambiguity.
             energy_guess = (
-                1.0 if qda_output == "tmdwf" else max(source.ensemble.m_pi * source.ensemble.a_t / 0.1973269804, 0.1)
+                1.0 if qda_output == "tmdwf" else max(source.ensemble.m_pi * source.ensemble.a_t / HBAR_C_GEV_FM, 0.1)
             )
             defaults["log(E0)"] = gv.log(gv.gvar(energy_guess, 0.5 * energy_guess))
             for j in range(1, nstate):

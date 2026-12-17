@@ -2265,7 +2265,7 @@ def test_self_renormalization_factor_is_not_a_placeholder() -> None:
     references = []
     for spacing in spacings:
         known = log_m(z, spacing, k=0.4, lambda_qcd_gev=0.1, d=0.0, n_f=3, scale_gev=2.0)
-        g = 0.15 * z / 0.1973269804
+        g = 0.15 * z / HBAR_C_GEV_FM
         f = 0.4 * spacing
         center = np.exp(known + g + f)
         references.append(
@@ -4055,10 +4055,14 @@ def test_every_migrated_kernel_owns_its_callable_and_formula_document() -> None:
 
 def test_kernel_implementation_owns_the_unit_conversion_constant() -> None:
     from lamet_agent import data
+    from lamet_agent.kernels import quark_gpd_gi_gt_hybrid_nlo, quark_gpd_gi_gt_ri_mom_nlo, tmdwf_gi_unlo
     from lamet_agent.kernels.implementation import GEV_FM
 
     assert HBAR_C_GEV_FM == 0.1973269804
     assert GEV_FM is HBAR_C_GEV_FM
+    assert quark_gpd_gi_gt_hybrid_nlo.GEV_FM is HBAR_C_GEV_FM
+    assert quark_gpd_gi_gt_ri_mom_nlo.HBAR_C_GEV_FM is HBAR_C_GEV_FM
+    assert tmdwf_gi_unlo.GEV_FM is HBAR_C_GEV_FM
     assert "HBAR_C_GEV_FM" not in data.__all__
     assert "GEV_FM" not in data.__all__
     assert not hasattr(data, "HBAR_C_GEV_FM")

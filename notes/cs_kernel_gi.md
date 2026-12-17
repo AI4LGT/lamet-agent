@@ -35,7 +35,7 @@ Check large-$L$ saturation using a constant fit, $\Phi^{\mathrm{WL}}(L)=\Phi_\in
 
 ## 3. Large-$\lambda$ fit and extrapolation
 
-In natural units, $\lambda=zP^z$. The code stores $z$ in fm and $P^z$ in GeV, so it evaluates $\lambda=z_{\rm fm}P^z_{\rm GeV}/(\hbar c)$ with $\hbar c=0.1973269631\,{\rm GeV\,fm}$. Fit the reliable positive-$\lambda$ tail ($\lambda\geq\lambda_L$) to
+In natural units, $\lambda=zP^z$. The code stores $z$ in fm and $P^z$ in GeV, so it evaluates $\lambda=z_{\rm fm}P^z_{\rm GeV}/(\hbar c)$ using the shared `HBAR_C_GEV_FM` in GeV fm. Fit the reliable positive-$\lambda$ tail ($\lambda\geq\lambda_L$) to
 
 $$
 \Phi_{\mathrm{tail}}(\lambda)=

@@ -6,7 +6,8 @@ from typing import Literal
 import mpmath
 import numpy as np
 
-GEV_FM = 0.1973269631
+from lamet_agent.kernels.implementation import GEV_FM
+
 Convention = Literal["author", "printed"]
 Prescription = Literal["exponentiated", "strict_nlo"]
 
