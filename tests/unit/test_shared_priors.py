@@ -10,6 +10,7 @@ import pytest
 from lamet_agent.contract import evaluate_rules
 from lamet_agent.data import EnsembleData, EnsembleInfo
 from lamet_agent.kernels import load_renormalization_kernel
+from lamet_agent.kernels.implementation import HBAR_C_GEV_FM
 from lamet_agent.stages._priors import merge_priors, prior_diagnostics
 
 
@@ -79,7 +80,7 @@ def test_self_renormalization_public_api_applies_overrides_to_both_fits(monkeypa
     z = np.array([0.0, 0.1, 0.2])
     spacings = [0.06, 0.12, 0.18]
     grids = [np.exp(physics.log_m(z, a, k=0.4, lambda_qcd_gev=0.1, d=0.0, n_f=3, scale_gev=2.0)
-                    + 0.15 * z / 0.1973269804 + 0.4 * a) for a in spacings]
+                    + 0.15 * z / HBAR_C_GEV_FM + 0.4 * a) for a in spacings]
     rng = np.random.default_rng(90)
     samples = np.asarray(grids)[None, :, :] * (1 + rng.normal(0, 0.002, (12, 3, 3)))
     reference = EnsembleData(None, "bootstrap", list(samples), ["a", "z"], {"a": spacings, "z": z.tolist()})

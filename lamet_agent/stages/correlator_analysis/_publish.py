@@ -291,6 +291,8 @@ def _apply_ordinary_candidate(
             "target_observable": "gpd",
             "observable": "gpd",
             "polarization": "unpolarized",
+            # Q200 combines g0–g3 currents into H/E with gamma-t matching.
+            "kernel_operator": "gt",
             "source_momentum": json.dumps(source_momenta[cases[0]]),
             "sink_momentum": json.dumps(sink_momenta[cases[0]]),
             "initial_momentum": json.dumps(source_momenta[cases[0]]),

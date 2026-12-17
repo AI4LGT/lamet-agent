@@ -4,8 +4,7 @@ from typing import Literal
 
 import numpy as np
 
-CF = 4.0 / 3.0
-HBAR_C_GEV_FM = 0.1973269631
+from lamet_agent.kernels.implementation import CF, HBAR_C_GEV_FM
 
 
 def _f1ps(x: float, pz_over_mu: float) -> float:

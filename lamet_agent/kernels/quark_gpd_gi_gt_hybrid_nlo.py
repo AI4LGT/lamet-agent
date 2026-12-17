@@ -1,12 +1,8 @@
 from __future__ import annotations
 
-from typing import Final
-
 import numpy as np
 
-
-GEV_FM: Final[float] = 0.1973269631
-CF: Final[float] = 4.0 / 3.0
+from lamet_agent.kernels.implementation import CF, GEV_FM
 
 
 def _beta(order: int, nf: int = 3) -> float:

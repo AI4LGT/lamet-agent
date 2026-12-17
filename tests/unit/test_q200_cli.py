@@ -82,8 +82,6 @@ def test_q200_cli(tmp_path, monkeypatch, archived_plan, paired_window, legacy_bo
                 if dataset not in handle:
                     handle[dataset] = np.exp(-0.3 * np.arange(16)[:, None]) * rng.uniform(0.9, 1.1, (16, 269))
             else:
-                # Preserve the explicit current metadata of the synthetic Q200 fixture.
-                record["current"].update(kernel_operator="gt", renormalization_scheme="bare")
                 for projection in record["coords"]["projection"]:
                     leaf = dataset.format(stout=5, projection=projection)
                     handle[leaf] = rng.normal(0, 0.01, (11, 21, 269)) + 0.02j * rng.normal(size=(11, 21, 269))
@@ -166,6 +164,8 @@ def test_q200_cli(tmp_path, monkeypatch, archived_plan, paired_window, legacy_bo
     assert quasi.attrs["ri_mom_conjugate_bare"] == 1
     expected_draw_hash = hashlib.sha256(indices.astype("<i8").tobytes()).hexdigest() if archived_plan else None
     assert quasi.attrs["renormalization_scheme"] == "ri_mom"
+    assert bare.attrs["kernel_operator"] == quasi.attrs["kernel_operator"] == "gt"
+    assert matched.attrs["kernel_id"] == "quark_gpd_gi_gt_ri_mom_nlo"
     assert quasi.attrs["coord_unit"] == "dimensionless"
     assert matched.attrs["renormalization_scheme"] == "msbar"
     assert matched.attrs["coord_unit"] == "dimensionless"

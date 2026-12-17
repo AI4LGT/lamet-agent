@@ -2,8 +2,9 @@ import numpy as np
 import pytest
 from scipy.integrate import quad
 
-from lamet_agent.data import EnsembleData, EnsembleInfo
 from lamet_agent.contract import CheckContext
+from lamet_agent.data import EnsembleData, EnsembleInfo
+from lamet_agent.kernels.implementation import HBAR_C_GEV_FM
 from lamet_agent.stages.matching.physics import select_output_component
 from lamet_agent.stages.fourier_transform.contract import check_fourier_ranges
 from lamet_agent.stages.fourier_transform.physics import backus_gilbert_transform
@@ -132,14 +133,14 @@ def test_backus_gilbert_x_zero_keeps_reference_half_grid_index(monkeypatch):
     monkeypatch.setattr(np.linalg, "solve", lambda _matrix, rhs: np.ones_like(rhs))
     data = bg_data([0.0, 0.1, 0.2, 0.3])
     result, _ = backus_gilbert_transform(data, [0.0])
-    nu = 1.2 * np.asarray(data.coords["z"]) / 0.1973269631
+    nu = 1.2 * np.asarray(data.coords["z"]) / HBAR_C_GEV_FM
     u_cos = np.asarray([quad(lambda y: np.cos(n * y), 0.0, 3.0)[0] for n in nu])
     u_sin = np.asarray([quad(lambda y: np.sin(n * y), 0.0, 3.0)[0] for n in nu])
     a_cos = np.ones_like(u_cos) / np.dot(np.ones_like(u_cos), u_cos)
     a_sin = np.ones_like(u_sin) / np.dot(np.ones_like(u_sin), u_sin)
     values = np.asarray(data.values)
     expected = np.sum(0.5 * values.real * a_cos - 0.5 * values.imag * a_sin, axis=-1)
-    np.testing.assert_allclose(result.values[:, 0], expected)
+    np.testing.assert_allclose(result.values[:, 0], expected, rtol=1e-12, atol=1e-14)
 
 
 def test_bg_rejects_fractional_coordinates_before_reconstructing():
