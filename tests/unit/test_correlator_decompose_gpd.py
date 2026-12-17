@@ -181,6 +181,8 @@ def test_gpd_publish_decomposes_amplitudes_and_averages_signed_directions(monkey
     if pz < 0:
         expected = expected.conj()
     np.testing.assert_allclose(output.values[:, :, flavor], expected, rtol=1e-12, atol=1e-12)
+    assert output.attrs["kernel_operator"] == "gt"
+    assert "kernel_operator" not in template.attrs
     assert output.attrs["Pz_gev"] == pytest.approx(pz * ensemble.k_s, rel=1e-12)
     assert json.loads(output.attrs["units"]) == {"values": "dimensionless", "z": "fm"}
 

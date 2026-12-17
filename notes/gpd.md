@@ -539,6 +539,12 @@ fitter, `fitting_form: Breit` means $P_i=P_f$; it is not the equal-energy
 nonforward Breit frame. The generic hybrid GPD path above has its own
 conventions.
 
+The raw Q200 descriptor identifies each vector current with its `gamma`
+selector (`g0` through `g3`). Its `current.kernel_operator` may be null.
+The H/E decomposition sets `kernel_operator="gt"` on the combined output
+so matching can select the gamma-t kernel. An explicit incompatible operator
+is rejected before fitting.
+
 For every measured separation `n=z/a`, the projected-channel matrix and the
 H/E weights use that same Wilson-line coordinate. Terms linear in `z` scale as
 `n*a_s/hbar_c`; terms quadratic in `z` scale as `(n*a_s/hbar_c)^2`. In the
