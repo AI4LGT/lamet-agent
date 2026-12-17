@@ -120,7 +120,7 @@ def test_raw_correlator_fcns_match_lametlat_reference_formulas() -> None:
         {
             **common,
             "form": "Breit",
-            "atoms": ("3pt_ratio",),
+            "atoms": ("3pt_over_2pt",),
             "components": ("re",),
             "ratio_t": times,
             "ratio_tau": insertions,
@@ -657,7 +657,7 @@ def test_qda_rejects_multiple_or_incompatible_explicit_two_point_inputs() -> Non
 
 @pytest.mark.parametrize(
     ("fit_scope", "expected_n_data"),
-    [(["2pt+qda_ratio"], 15), (["2pt", "qda_ratio"], 10)],
+    [(["2pt+wf_over_2pt"], 15), (["2pt", "wf_over_2pt"], 10)],
 )
 @pytest.mark.parametrize("ratio_states", [1, 2])
 def test_qda_scope_pipeline_uses_local_denominator(
@@ -695,7 +695,7 @@ def test_qda_scope_pipeline_uses_local_denominator(
         tune_z=1.0,
         fit_samples=False,
         fit_scope=fit_scope,
-        n_states={"2pt": 1, "qda_ratio": ratio_states},
+        n_states={"2pt": 1, "wf_over_2pt": ratio_states},
     )
 
     assert values is None
@@ -757,7 +757,7 @@ def test_matrix_and_qda_fits_keep_same_ensemble_off_diagonal_covariance(monkeypa
             ),
         },
         fitting_form="Breit",
-        fit_scope=["2pt+3pt_ratio"],
+        fit_scope=["2pt+3pt_over_2pt"],
         components="real",
         tmin=3,
         tmax=8,
@@ -845,8 +845,8 @@ def test_correlator_publish_requires_complete_scan_and_deterministic_best_candid
         {
             "id": "matrix_001",
             "method": "lsqfit",
-            "fit_scope": ["qda_ratio"],
-            "nstate": {"qda_ratio": 1},
+            "fit_scope": ["wf_over_2pt"],
+            "nstate": {"wf_over_2pt": 1},
             "prior_width": 1.0,
             "observable": "matrix_element",
             "window": {"tmin": 2, "tmax": 5, "tau_min": None},
@@ -863,8 +863,8 @@ def test_correlator_publish_requires_complete_scan_and_deterministic_best_candid
         {
             "id": "matrix_002",
             "method": "lsqfit",
-            "fit_scope": ["qda_ratio"],
-            "nstate": {"qda_ratio": 1},
+            "fit_scope": ["wf_over_2pt"],
+            "nstate": {"wf_over_2pt": 1},
             "prior_width": 1.0,
             "observable": "matrix_element",
             "window": {"tmin": 3, "tmax": 6, "tau_min": None},
@@ -881,9 +881,11 @@ def test_correlator_publish_requires_complete_scan_and_deterministic_best_candid
     ]
     params = {
         "observable": "matrix_element",
+        "fitting_form": "Breit",
+        "component": "re",
         "analysis_method": "lsqfit",
-        "fit_scope": ["qda_ratio"],
-        "nstate": {"qda_ratio": [1]},
+        "fit_scope": ["wf_over_2pt"],
+        "nstate": {"wf_over_2pt": [1]},
         "prior_width": [1.0],
         "q_min": 0.9,
         "tune_z_values": [1],
@@ -1215,7 +1217,7 @@ def test_matrix_fit_tool_records_a_numerically_rejected_candidate(monkeypatch, t
     )
     settings = {
         "fitting_form": "Breit",
-        "fit_scope": ["3pt_ratio"],
+        "fit_scope": ["3pt_over_2pt"],
         "pt2_windows": [{"tmin": 3, "tmax": 8}, {"tmin": 4, "tmax": 8}],
         "pt3_windows": [{"tsep_ls": [8], "tau_cut": 2}],
         "svdcut": 1e-6,
@@ -1251,7 +1253,7 @@ def test_matrix_fit_tool_records_a_numerically_rejected_candidate(monkeypatch, t
             raise FitNumericalError("sample-average fit failed: ZeroDivisionError: float division")
         return None, {
             "tune_z": kwargs["tune_z"],
-            "fit_scope": ["3pt_ratio"],
+            "fit_scope": ["3pt_over_2pt"],
             "Q": 0.8,
             "chi2": 8.0,
             "dof": 10,
@@ -1286,7 +1288,7 @@ def test_matrix_fit_tool_scans_authored_grid_in_reference_order(monkeypatch, tmp
     )
     settings = {
         "fitting_form": "Breit",
-        "fit_scope": ["3pt_ratio"],
+        "fit_scope": ["3pt_over_2pt"],
         "pt2_windows": [{"tmin": 3, "tmax": 8}, {"tmin": 4, "tmax": 8}],
         "pt3_windows": [
             {"tsep_ls": [8], "tau_cut": 2},
@@ -1325,7 +1327,7 @@ def test_matrix_fit_tool_scans_authored_grid_in_reference_order(monkeypatch, tmp
         calls.append((kwargs["tmin"], kwargs["tau_min"], kwargs["tune_z"]))
         return None, {
             "tune_z": kwargs["tune_z"],
-            "fit_scope": ["3pt_ratio"],
+            "fit_scope": ["3pt_over_2pt"],
             "Q": 0.8,
             "chi2": 8.0,
             "dof": 10,
@@ -1365,7 +1367,7 @@ def test_qda_fit_tool_tunes_every_window_before_full_application(monkeypatch, tm
         attrs={"correlator_type": "qda"},
     )
     settings = {
-        "fit_scope": ["qda_ratio"],
+        "fit_scope": ["wf_over_2pt"],
         "pt2_windows": [{"tmin": 2, "tmax": 6}, {"tmin": 2, "tmax": 7}],
         "prior_width": [1.0],
         "posterior_prior_error_scale": 3.0,
@@ -1414,10 +1416,10 @@ def test_qda_fit_tool_tunes_every_window_before_full_application(monkeypatch, tm
     observation = tool.run(context, tune_z_values=[1, 2])
 
     assert calls == [
-        (["qda_ratio"], 2, 6, 1.0),
-        (["qda_ratio"], 2, 6, 2.0),
-        (["qda_ratio"], 2, 7, 1.0),
-        (["qda_ratio"], 2, 7, 2.0),
+        (["wf_over_2pt"], 2, 6, 1.0),
+        (["wf_over_2pt"], 2, 6, 2.0),
+        (["wf_over_2pt"], 2, 7, 1.0),
+        (["wf_over_2pt"], 2, 7, 2.0),
     ]
     assert observation["metrics"]["candidate_count"] == 2
     assert observation["metrics"]["recommended_candidate_id"] == "matrix_002"
@@ -1439,11 +1441,11 @@ def test_publish_applies_only_the_selected_tuned_candidate_to_all_samples(monkey
     candidate = {
         "id": "matrix_001",
         "method": "lsqfit",
-        "fit_scope": ["3pt_ratio"],
+        "fit_scope": ["3pt_over_2pt"],
         "observable": "matrix_element",
         "window": {"tmin": 3, "tmax": 8, "tau_min": 2},
         "tsep_values": [8],
-        "nstate": {"3pt_ratio": 2},
+        "nstate": {"3pt_over_2pt": 2},
         "prior_width": 1.0,
         "correlator_rescale": 1.0,
         "quality_passed": True,
@@ -1457,7 +1459,7 @@ def test_publish_applies_only_the_selected_tuned_candidate_to_all_samples(monkey
     }
     settings = {
         "fitting_form": "Breit",
-        "fit_scope": ["3pt_ratio"],
+        "fit_scope": ["3pt_over_2pt"],
         "pt2_windows": [{"tmin": 3, "tmax": 8}],
         "pt3_windows": [{"tsep_ls": [8], "tau_cut": 2}],
         "svdcut": 1e-6,
@@ -1513,11 +1515,11 @@ def test_publish_model_average_applies_every_sibling_on_the_selected_dataset(
         return {
             "id": candidate_id,
             "method": "lsqfit",
-            "fit_scope": ["3pt_ratio"],
+            "fit_scope": ["3pt_over_2pt"],
             "observable": "matrix_element",
             "window": {"tmin": 3, "tmax": 8, "tau_min": 2},
             "tsep_values": [8],
-            "nstate": {"3pt_ratio": nstate},
+            "nstate": {"3pt_over_2pt": nstate},
             "prior_width": 1.0,
             "correlator_rescale": 1.0,
             "quality_passed": True,
@@ -1534,7 +1536,7 @@ def test_publish_model_average_applies_every_sibling_on_the_selected_dataset(
     candidates = [_candidate("matrix_001", 1, 0.9), _candidate("matrix_002", 2, 0.7)]
     settings = {
         "fitting_form": "Breit",
-        "fit_scope": ["3pt_ratio"],
+        "fit_scope": ["3pt_over_2pt"],
         "pt2_windows": [{"tmin": 3, "tmax": 8}],
         "pt3_windows": [{"tsep_ls": [8], "tau_cut": 2}],
         "svdcut": 1e-6,
@@ -1567,7 +1569,7 @@ def test_publish_model_average_applies_every_sibling_on_the_selected_dataset(
 
     def apply_fit(*args, **kwargs):
         calls.append(kwargs)
-        nstate = int(kwargs["n_states"]["3pt_ratio"])
+        nstate = int(kwargs["n_states"]["3pt_over_2pt"])
         if selected_fails and nstate == 2:
             raise FitNumericalError("selected model failed full-grid application")
         log_gbf = 4.0 if nstate == primary_nstate else 1.0
@@ -1599,7 +1601,7 @@ def test_publish_model_average_applies_every_sibling_on_the_selected_dataset(
 
     monkeypatch.setattr(tool, "fit_matrix_element_samples", apply_fit)
     tool.run(context, candidate_id="matrix_002")
-    applied_nstates = sorted(call["n_states"]["3pt_ratio"] for call in calls if call.get("fit_samples") is not False)
+    applied_nstates = sorted(call["n_states"]["3pt_over_2pt"] for call in calls if call.get("fit_samples") is not False)
     if selected_fails:
         assert applied_nstates == [1]
         assert context.summary["decisions"]["candidate_id"] == "matrix_001"
@@ -1630,11 +1632,11 @@ def test_publish_fails_immediately_when_selected_candidate_fails_full_grid(monke
         {
             "id": "matrix_001",
             "method": "lsqfit",
-            "fit_scope": ["3pt_ratio"],
+            "fit_scope": ["3pt_over_2pt"],
             "observable": "matrix_element",
             "window": {"tmin": 3, "tmax": 8, "tau_min": 2},
             "tsep_values": [8],
-            "nstate": {"3pt_ratio": 2},
+            "nstate": {"3pt_over_2pt": 2},
             "prior_width": 1.0,
             "correlator_rescale": 1.0,
             "quality_passed": True,
@@ -1649,11 +1651,11 @@ def test_publish_fails_immediately_when_selected_candidate_fails_full_grid(monke
         {
             "id": "matrix_002",
             "method": "lsqfit",
-            "fit_scope": ["3pt_ratio"],
+            "fit_scope": ["3pt_over_2pt"],
             "observable": "matrix_element",
             "window": {"tmin": 4, "tmax": 8, "tau_min": 2},
             "tsep_values": [8],
-            "nstate": {"3pt_ratio": 2},
+            "nstate": {"3pt_over_2pt": 2},
             "prior_width": 1.0,
             "correlator_rescale": 1.0,
             "quality_passed": True,
@@ -1668,7 +1670,7 @@ def test_publish_fails_immediately_when_selected_candidate_fails_full_grid(monke
     ]
     settings = {
         "fitting_form": "Breit",
-        "fit_scope": ["3pt_ratio"],
+        "fit_scope": ["3pt_over_2pt"],
         "pt2_windows": [{"tmin": 3, "tmax": 8}, {"tmin": 4, "tmax": 8}],
         "pt3_windows": [{"tsep_ls": [8], "tau_cut": 2}],
         "svdcut": 1e-6,
@@ -1731,11 +1733,11 @@ def test_numerically_rejected_matrix_fit_counts_as_an_evaluated_candidate(tmp_pa
         {
             "id": "matrix_001",
             "method": "lsqfit",
-            "fit_scope": ["3pt_ratio"],
+            "fit_scope": ["3pt_over_2pt"],
             "observable": "matrix_element",
             "window": {"tmin": 3, "tmax": 8, "tau_min": 2},
             "tsep_values": [8],
-            "nstate": {"3pt_ratio": 2},
+            "nstate": {"3pt_over_2pt": 2},
             "prior_width": 1.0,
             "quality_passed": False,
             "numerical_failure": True,
@@ -1744,11 +1746,11 @@ def test_numerically_rejected_matrix_fit_counts_as_an_evaluated_candidate(tmp_pa
         {
             "id": "matrix_002",
             "method": "lsqfit",
-            "fit_scope": ["3pt_ratio"],
+            "fit_scope": ["3pt_over_2pt"],
             "observable": "matrix_element",
             "window": {"tmin": 4, "tmax": 8, "tau_min": 2},
             "tsep_values": [8],
-            "nstate": {"3pt_ratio": 2},
+            "nstate": {"3pt_over_2pt": 2},
             "prior_width": 1.0,
             "quality_passed": True,
             "numerical_failure": False,
@@ -1763,9 +1765,11 @@ def test_numerically_rejected_matrix_fit_counts_as_an_evaluated_candidate(tmp_pa
     ]
     params = {
         "observable": "matrix_element",
+        "fitting_form": "Breit",
+        "component": "re",
         "analysis_method": "lsqfit",
-        "fit_scope": ["3pt_ratio"],
-        "nstate": {"3pt_ratio": [2]},
+        "fit_scope": ["3pt_over_2pt"],
+        "nstate": {"3pt_over_2pt": [2]},
         "prior_width": [1.0],
         "pt2_windows": [{"tmin": 3, "tmax": 8}, {"tmin": 4, "tmax": 8}],
         "pt3_windows": [{"tsep_ls": [8], "tau_cut": 2}],
@@ -1797,9 +1801,9 @@ def test_numerically_rejected_matrix_fit_counts_as_an_evaluated_candidate(tmp_pa
         ["3pt"],
         ["FH"],
         ["3pt+FH"],
-        ["3pt_ratio"],
-        ["3pt_ratio+FH"],
-        ["3pt_ratio", "FH"],
+        ["3pt_over_2pt"],
+        ["3pt_over_2pt+FH"],
+        ["3pt_over_2pt", "FH"],
     ],
 )
 def test_native_matrix_element_fit_supports_composable_scopes(fit_scope: list[str]) -> None:
@@ -1849,7 +1853,7 @@ def test_native_matrix_element_fit_supports_composable_scopes(fit_scope: list[st
         tmax=8,
         tsep_values=tseps.tolist(),
         tau_min=2,
-        n_states={"3pt_ratio": 2, "FH": 1} if fit_scope == ["3pt_ratio", "FH"] else 1,
+        n_states={"3pt_over_2pt": 2, "FH": 1} if fit_scope == ["3pt_over_2pt", "FH"] else 1,
         prior_width=1.0,
         correlator_rescale=1.0,
         svdcut=1e-8,
@@ -1859,17 +1863,17 @@ def test_native_matrix_element_fit_supports_composable_scopes(fit_scope: list[st
     assert result.dims == ["z"]
     assert np.all(np.isfinite(result.values))
     atoms = {atom for stage in fit_scope for atom in stage.split("+")}
-    if "3pt_ratio" in atoms or {"2pt", "3pt"}.issubset(atoms):
+    if "3pt_over_2pt" in atoms or {"2pt", "3pt"}.issubset(atoms):
         assert np.isclose(np.mean(np.real(result.values[:, 0])), 0.8 / 0.6, atol=0.16)
     assert diagnostics["fit_scope"] == fit_scope
     production_fit = diagnostics["fits"][0]
     assert len(production_fit["sample_diagnostics"]) == result.n_sample
     assert len(production_fit["E0_samples"]) == result.n_sample
     final_atoms = set(fit_scope[-1].split("+"))
-    if fit_scope == ["3pt_ratio", "FH"]:
+    if fit_scope == ["3pt_over_2pt", "FH"]:
         assert production_fit["n_params"] == 4
-        final_atoms.add("3pt_ratio")
-    expected_kinds = ({"pt3_ratio"} if final_atoms & {"3pt", "3pt_ratio"} else set()) | (
+        final_atoms.add("3pt_over_2pt")
+    expected_kinds = ({"pt3_ratio"} if final_atoms & {"3pt", "3pt_over_2pt"} else set()) | (
         {"fh"} if "FH" in final_atoms else set()
     )
     assert {plot["kind"] for plot in production_fit["sample0_plot"]["plots"]} == expected_kinds
@@ -1910,7 +1914,9 @@ def test_native_matrix_element_fit_supports_composable_scopes(fit_scope: list[st
     None,
     {"initial": {"tmin": 3, "tmax": 8}, "final": {"tmin": 4, "tmax": 10}},
 ])
-def test_native_nonbreit_fit_uses_distinct_source_and_sink_spectra(state_windows) -> None:
+@pytest.mark.parametrize("fit_scope", [["2pt+3pt"], ["2pt", "3pt_over_2pt"], ["2pt+3pt_over_2pt"]])
+@pytest.mark.parametrize("overlap_sign", [1.0, -1.0])
+def test_native_nonbreit_fit_uses_distinct_source_and_sink_spectra(fit_scope, overlap_sign, state_windows) -> None:
     ensemble = EnsembleInfo("toy", "toy", 0.1, 0.1, 32, 32, 0.2)
     times = np.arange(16)
     tseps = np.asarray([8, 10])
@@ -1919,12 +1925,16 @@ def test_native_nonbreit_fit_uses_distinct_source_and_sink_spectra(state_windows
     initial_samples = []
     final_samples = []
     three_point_samples = []
-    for _ in range(32):
+    targets = []
+    # Use more replicas than correlated fit points, including the separate state windows.
+    for _ in range(96):
         energy_i = 0.25 + rng.normal(0.0, 0.002)
-        energy_f = 0.35 + rng.normal(0.0, 0.002)
+        energy_f = 0.55 + rng.normal(0.0, 0.002)
         overlap_i = 1.3 + rng.normal(0.0, 0.01)
-        overlap_f = 1.5 + rng.normal(0.0, 0.01)
-        target = 1.2 + rng.normal(0.0, 0.005)
+        overlap_f = overlap_sign * (1.5 + rng.normal(0.0, 0.01))
+        target = 1.2 + rng.normal(0.0, 0.005) + 1j * (0.3 + rng.normal(0.0, 0.005))
+        targets.append(overlap_sign * target)
+        matrix = target * 2 * np.sqrt(energy_i * energy_f)
         initial = (
             overlap_i**2 / (2 * energy_i) * (np.exp(-energy_i * times) + np.exp(-energy_i * (ensemble.L_t - times)))
         )
@@ -1932,13 +1942,13 @@ def test_native_nonbreit_fit_uses_distinct_source_and_sink_spectra(state_windows
         three_point = np.zeros((tseps.size, tau.size, 1), dtype=complex)
         for tsep_index, tsep in enumerate(tseps):
             valid = tau <= tsep
-            correction = (
-                initial[tsep - tau[valid]]
-                * final[tau[valid]]
-                * final[tsep]
-                / (final[tsep - tau[valid]] * initial[tau[valid]] * initial[tsep])
+            three_point[tsep_index, valid, 0] = (
+                matrix
+                * overlap_i
+                * overlap_f
+                / (4 * energy_i * energy_f)
+                * np.exp(-energy_f * (tsep - tau[valid]) - energy_i * tau[valid])
             )
-            three_point[tsep_index, valid, 0] = target * final[tsep] / np.sqrt(correction)
         initial_samples.append(initial.astype(complex))
         final_samples.append(final.astype(complex))
         three_point_samples.append(three_point)
@@ -1975,25 +1985,34 @@ def test_native_nonbreit_fit_uses_distinct_source_and_sink_spectra(state_windows
     result, diagnostics = fit_matrix_element_samples(
         {"initial": initial_data, "final": final_data, "three_point": three_point_data},
         fitting_form="NonBreit",
-        fit_scope=["2pt+3pt_over_2pt"],
-        components="real",
+        fit_scope=fit_scope,
+        components="both",
         tmin=3,
         tmax=8,
         pt2_windows_non_forward=state_windows,
         tsep_values=tseps.tolist(),
         tau_min=2,
-        n_states={"2pt": 1, "3pt_over_2pt": 1},
+        n_states=1,
         prior_width=1.0,
         correlator_rescale=1.0,
         svdcut=1e-8,
         posterior_prior_error_scale=3.0,
         workers=1,
     )
-    assert np.isclose(np.mean(np.real(result.values[:, 0])), 1.2, atol=0.05)
+    # Correlated Bayesian fits can shrink individual samples; the old energy-sum
+    # normalization instead shifts this unequal-energy signal by about 7 percent.
+    np.testing.assert_allclose(result.values[:, 0], targets, atol=0.02, rtol=0)
+    assert np.mean(result.values[:, 0]) == pytest.approx(np.mean(targets), abs=0.005)
     assert diagnostics["fitting_form"] == "NonBreit"
+    if fit_scope[-1] == "3pt_over_2pt":
+        plots = diagnostics["fits"][0]["sample0_plot"]["plots"]
+        for plot in plots:
+            expected = targets[0].real if plot["component"] == "re" else targets[0].imag
+            assert plot["plateau_mean"] == pytest.approx(expected, abs=0.005)
 
 
-def test_chained_matrix_fit_transfers_posteriors_sample_by_sample(monkeypatch) -> None:
+@pytest.mark.parametrize("transfer_scale", [None, 1.0])
+def test_chained_matrix_fit_transfers_posteriors_sample_by_sample(monkeypatch, transfer_scale) -> None:
     import gvar as gv
     import lamet_agent.stages.correlator_analysis.physics as physics
 
@@ -2048,6 +2067,7 @@ def test_chained_matrix_fit_transfers_posteriors_sample_by_sample(monkeypatch) -
                 "sample_prior_scale": kwargs.get("sample_prior_scale"),
                 "sample_priors": kwargs.get("sample_priors"),
                 "e0": [None if parameters is None else float(parameters["E0"]) for parameters in result.samples],
+                "sample_sdevs": result.sample_sdevs,
             }
         )
         return result
@@ -2056,31 +2076,35 @@ def test_chained_matrix_fit_transfers_posteriors_sample_by_sample(monkeypatch) -
     fit_matrix_element_samples(
         correlators,
         fitting_form="Breit",
-        fit_scope=["2pt", "3pt_ratio"],
+        fit_scope=["2pt", "3pt_over_2pt"],
         components="real",
         tmin=3,
         tmax=8,
         tsep_values=tseps.tolist(),
         tau_min=2,
-        n_states={"2pt": 1, "3pt_ratio": 1},
+        n_states={"2pt": 1, "3pt_over_2pt": 1},
         prior_width=1.0,
         correlator_rescale=1.0,
         svdcut=1e-8,
         posterior_prior_error_scale=3.0,
+        chained_prior_error_scale=transfer_scale,
         workers=1,
     )
-    assert [call["atoms"] for call in calls] == [("2pt",), ("3pt_ratio",)]
+    assert [call["atoms"] for call in calls] == [("2pt",), ("3pt_over_2pt",)]
     assert calls[0]["sample_priors"] is None
     assert calls[0]["sample_prior_scale"] == 3.0
     assert calls[1]["sample_prior_scale"] is None
     sample_priors = calls[1]["sample_priors"]
     assert sample_priors is not None
     assert len(sample_priors) == len(calls[0]["e0"])
-    for prior, energy in zip(sample_priors, calls[0]["e0"], strict=True):
+    for prior, energy, uncertainties in zip(sample_priors, calls[0]["e0"], calls[0]["sample_sdevs"], strict=True):
         assert prior is not None
         assert energy is not None
         assert np.isclose(gv.mean(prior["E0"]), energy)
         assert gv.sdev(prior["E0"]) > 0
+        assert gv.sdev(prior["log(E0)"]) == pytest.approx(
+            uncertainties["log(E0)"] * (3.0 if transfer_scale is None else transfer_scale)
+        )
 
 
 def test_qda_ratio_samples_use_the_center_posterior_prior(monkeypatch) -> None:
@@ -2116,11 +2140,11 @@ def test_qda_ratio_samples_use_the_center_posterior_prior(monkeypatch) -> None:
     monkeypatch.setattr(physics, "nonlinear_fit", wrapped)
     fit_qda_samples(
         {"qda": source},
-        fit_scope=["qda_ratio"],
+        fit_scope=["wf_over_2pt"],
         components="real",
         tmin=2,
         tmax=7,
-        n_states={"qda_ratio": 1},
+        n_states={"wf_over_2pt": 1},
         prior_width=1.0,
         svdcut=1e-8,
         posterior_prior_error_scale=3.0,
@@ -2176,7 +2200,7 @@ def test_extrapolation_supports_block_and_full_x_covariance() -> None:
             )
         )
     result, diagnostics = fit_candidate(
-        data, ["a"], 0.135, {"mean": 0.0, "sdev": 1.0}, x_range=(-0.2, 0.2), pdep_gev=[1.5, 2.0]
+        data, ["a"], 0.135, "0.0(1.0)", x_range=(-0.2, 0.2), pdep_gev=[1.5, 2.0]
     )
     assert result.dims == ["x"]
     assert np.allclose(np.asarray(result.mean), physical, atol=0.05)
@@ -2192,7 +2216,7 @@ def test_extrapolation_supports_block_and_full_x_covariance() -> None:
         data,
         ["a"],
         0.135,
-        {"mean": 0.0, "sdev": 1.0},
+        "0.0(1.0)",
         x_range=(-0.2, 0.2),
         x_independent_terms=["a"],
         x_covariance=True,
@@ -2948,7 +2972,15 @@ def test_fourier_scan_plot_draws_extrapolation_only_from_selected_zmin(monkeypat
         {"x": [-0.5, 0.0, 0.5]},
         attrs={"source_component": "both", "output_component": "re"},
     )
+    prior_fields = {
+        "effective_priors": {"A2": {"mean": 1.0, "sdev": 3.0}},
+        "inactive_prior_overrides": ["unused"],
+        "prior_convention": "physical_mass_gap_other_internal_sdev",
+        "base_fit_priors": {"u0": {"mean": 1.0, "sdev": 3.0}},
+        "fit_priors": {"u0": {"mean": 1.0, "sdev": 1.5}},
+    }
     candidate = {
+        **prior_fields,
         "label": "gi_nla_NLA_w1_linear_0p1",
         "model_id": "gi_nla",
         "z_min_fm": 0.6,
@@ -3035,6 +3067,9 @@ def test_fourier_scan_plot_draws_extrapolation_only_from_selected_zmin(monkeypat
     assert context.summary is not None
     assert context.summary["decisions"]["fallback_no_q_passing"] is True
     assert context.summary["diagnostics"]["fallback_no_q_passing"] is True
+    for filename in ("candidates.json", "ranges.json"):
+        row = json.loads((tmp_path / "diagnostics" / filename).read_text(encoding="utf-8"))[0]
+        assert {key: row[key] for key in prior_fields} == prior_fields
 
     scale = 2.0 / HBAR_C_GEV_FM
     kinematics = r"$P=2.00\,\mathrm{GeV}$, $a=0.10\,\mathrm{fm}$"
@@ -3414,13 +3449,13 @@ def test_matching_kernel_id_uses_upstream_provenance_and_new_suffix_order() -> N
         "renormalization_scheme": "hybrid",
     }
     assert matching_kernel_id(attrs, order="nlo") == "quark_pdf_cg_gt_hybrid_nlo"
-    assert matching_kernel_id(attrs, order="nlo", resummation="rgr") == "quark_pdf_cg_gt_hybrid_nlo_rgr_re"
+    assert matching_kernel_id(attrs, order="nlo", resummation="rgr") == "quark_pdf_cg_gt_hybrid_nlo_rgr"
     assert matching_kernel_id(attrs, order="nlo", resummation="lrr") == "quark_pdf_cg_gt_hybrid_nlo_lrr"
-    with pytest.raises(ValueError, match="only 'nlo'"):
+    with pytest.raises(ValueError, match="NNLO is available only"):
         matching_kernel_id(attrs, order="nnlo")
-    for source_component in ("", "both"):
+    for source_component in ("",):
         invalid = {**attrs, "source_component": source_component}
-        with pytest.raises(ValueError, match="source_component='re' or 'im'"):
+        with pytest.raises(ValueError, match="source_component="):
             matching_kernel_id(invalid, order="nlo", resummation="rgr")
 
 
@@ -3456,7 +3491,7 @@ def test_matching_inspection_uses_real_xspace_quasi_and_source_component_for_rgr
     context = ToolContext(
         {"metadata": {"workers": 1, "sample_error_mode": "covariance"}},
         tmp_path / "manifest.json",
-        "perturbative_matching",
+        "matching",
         "match",
         params,
         {"quasi": quasi},
@@ -3472,12 +3507,12 @@ def test_matching_inspection_uses_real_xspace_quasi_and_source_component_for_rgr
     assert reduced.attrs["source_component"] == "im"
     assert reduced.attrs["output_component"] == "re"
     assert context.state["kernel_inspection"]["source_component"] == "im"
-    assert context.params["kernel_id"] == "quark_pdf_cg_gt_msbar_nlo_rgr_im"
+    assert context.params["kernel_id"] == "quark_pdf_cg_gt_msbar_nlo_rgr"
 
     quasi.array.attrs["source_component"] = "both"
     context.state.clear()
-    with pytest.raises(ValueError, match="source_component='re' or 'im'"):
-        run(context)
+    run(context)
+    assert context.state["kernel_inspection"]["source_component"] == "both"
     assert "matching_result" not in context.state
 
 
@@ -3504,7 +3539,7 @@ def test_matching_output_drops_legacy_component_attrs(tmp_path) -> None:
     context = ToolContext(
         {"metadata": {"workers": 1, "sample_error_mode": "covariance"}},
         tmp_path / "manifest.json",
-        "perturbative_matching",
+        "matching",
         "match",
         {
             "kernel_id": "quark_pdf_cg_gt_ratio_nlo",
@@ -3567,7 +3602,7 @@ def test_matching_terminal_writes_original_quasi_matched_plot_pair(tmp_path) -> 
     context = ToolContext(
         {"metadata": {"workers": 1, "sample_error_mode": "covariance"}},
         tmp_path / "manifest.json",
-        "perturbative_matching",
+        "matching",
         "match",
         params,
         {},
@@ -3641,7 +3676,7 @@ def test_matching_plot_crops_even_quasi_to_nonnegative_x(monkeypatch, tmp_path) 
     context = ToolContext(
         {"metadata": {"workers": 1, "sample_error_mode": "covariance"}},
         tmp_path / "manifest.json",
-        "perturbative_matching",
+        "matching",
         "match",
         params,
         {},
@@ -4077,6 +4112,10 @@ def test_migrated_kernel_code_has_no_legacy_imports_or_embedded_documentation() 
                     path.stem == "quark_pdf_gi_gt_hybrid_nnlo_rgr"
                     and node.module == "lamet_agent.kernels.quark_pdf_gi_gt_hybrid_nnlo"
                 ) or (
+                    path.stem == "quark_pdf_gi_gt_hybrid_nnlo_rgr_lrr"
+                    and node.module == "lamet_agent.kernels.quark_pdf_gi_gt_hybrid_nnlo"
+                    and [alias.name for alias in node.names] == ["_prepare_nnlo_rgr_matching"]
+                ) or (
                     path.stem == "quark_gpd_gi_gt_ratio_nlo"
                     and node.module == "lamet_agent.kernels.quark_gpd_gi_gt_hybrid_nlo"
                     and [alias.name for alias in node.names] == ["_build_matrix"]
@@ -4136,7 +4175,7 @@ def test_extrapolation_fit_uses_reference_median_covariance(monkeypatch) -> None
         data,
         ["a"],
         0.135,
-        {"mean": 0.0, "sdev": 2.0},
+        "0.0(2.0)",
         x_range=(-0.2, 0.2),
         x_independent_terms=["a"],
     )
@@ -4228,7 +4267,7 @@ def test_matching_inherits_hybrid_provenance_through_fourier_and_netcdf(monkeypa
     matching = ToolContext(
         {"metadata": {"workers": 1, "sample_error_mode": "covariance"}},
         tmp_path / "manifest.json",
-        "perturbative_matching",
+        "matching",
         "match",
         {"order": "nlo", "mu": 2.0, "lc_x_ls": grid, "kernel_parameters": {}},
         {"quasi": tmp_path / "quasi.nc"},
@@ -4297,7 +4336,7 @@ def test_matching_inspection_validates_inherited_attrs_and_kernel_types(
     context = ToolContext(
         {"metadata": {"workers": 1}},
         tmp_path / "manifest.json",
-        "perturbative_matching",
+        "matching",
         "match",
         {"order": "nlo", "mu": 2.0, "lc_x_ls": [0.25, 0.75], "kernel_parameters": parameters},
         {"quasi": quasi},

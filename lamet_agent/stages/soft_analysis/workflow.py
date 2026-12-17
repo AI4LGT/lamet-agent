@@ -20,10 +20,17 @@ from lamet_agent.stages.soft_analysis.physics import (
     transverse_distance,
     valid_slope_prior,
 )
+from lamet_agent.stages.soft_analysis._tmd_workflow import replica_distribution as replica_distribution
+from lamet_agent.stages.soft_analysis._tmd_workflow import run as run_tmd
 
 
-def run(context: ToolContext, _session: LlmSession) -> None:
-    """Inspect paired inputs, compute CSK sample-wise, and publish standard artifacts."""
+def run(context: ToolContext, _session: LlmSession | None = None) -> None:
+    """Dispatch CG soft functions and single or grouped GI momentum ratios."""
+    if context.params.get("type") == "intrinsic_soft" or (
+        context.params.get("type") == "cs_kernel" and context.manifest["metadata"].get("target_observable") != "tmdwf"
+    ):
+        run_tmd(context, _session)
+        return
     if context.params.get("type") == "cs_kernel":
         run_grouped(context)
         return

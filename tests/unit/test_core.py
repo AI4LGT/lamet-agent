@@ -2759,6 +2759,8 @@ def test_manifest_run_accepts_a_path_as_the_public_entrypoint(tmp_path: Path, re
         ),
     ]
     result = create_session(_ScriptedBackend(responses)).run_manifest(load_manifest(manifest_path))
+    resolved = json.loads((tmp_path / "runs" / "resolved_manifest.json").read_text(encoding="utf-8"))
+    assert resolved["metadata"]["run_id"] == "toy"
     assert result["summaries"]["review_1"]["result"] == "review"
 
 

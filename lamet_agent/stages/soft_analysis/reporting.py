@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 from lamet_agent.data import EnsembleData
+from lamet_agent.stages.soft_analysis._tmd_reporting import tmd_report_lines
 from lamet_agent.stages._reporting import (
     StageReportRecord,
     artifact_rows,
@@ -145,6 +146,13 @@ def _power_plots(record, stage_directory):
 
 
 def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_directory: Path) -> Path:
+    measured, gi = [], []
+    for record in records:
+        if "replica_distribution" in record.summary["diagnostics"]:
+            measured.append(record)
+        else:
+            gi.append(record)
+    records = tuple(gi)
     single = tuple(record for record in records if record.params.get("type") != "cs_kernel")
     lines = _pair_report_lines(single, artifact_directory) if single else ["# Soft Analysis"]
     for record in records:
@@ -228,6 +236,9 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
                 lines.append(f"| {entry['bT_fm']:.6g} | {format_value(fit['fit_pairs_gev'])} | "
                              f"{len(fit['closure_checks'])} | {extra or '—'} |")
         lines += ["", "| Job | Artifact |", "|---|---|", *artifact_rows(record, artifact_directory)]
+    if measured:
+        tmd_lines = tmd_report_lines(records=measured, artifact_directory=artifact_directory)
+        lines = lines + ["", *tmd_lines] if records else tmd_lines
     return write_report(artifact_directory, lines)
 
 

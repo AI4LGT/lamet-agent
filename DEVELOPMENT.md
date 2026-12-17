@@ -362,11 +362,13 @@ Matching is owned by `stages/matching/` and uses `matching` consistently in
 manifests, systematics, provenance, and literature stage tags. The former
 `perturbative_matching` package and stage identifier have no compatibility alias.
 
-`soft_analysis` is an executable numerical stage with CS-kernel and intrinsic-soft
-job types. It consumes earlier Fourier/FF jobs, and intrinsic-soft jobs also
-consume an earlier CS job in the same stage. Matching can reuse all three
-branches without changes to ordered DAG scheduling. Empty soft job lists remain
-valid for compatibility.
+The soft stage selects the CS estimator using the manifest target. With
+`target_observable="tmd"`, `type="cs_kernel"` extracts the CG kernel from
+measured quasi wave functions. An `intrinsic_soft` job can then combine that
+kernel with the form factors and quasi wave functions for matching.
+With `target_observable="tmdwf"`, `cs_kernel` groups GI momentum pairs
+using the equal-weight or PCA power estimator. A single GI pair uses
+`type="pair"`, the default. Empty soft job lists remain valid.
 
 TMD conventions are owned by the relevant numerical stages. The generic target
 `tmd` enables per-job `tmdwf`/`tmdpdf` routing. The shared dispatcher

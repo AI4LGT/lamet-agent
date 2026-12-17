@@ -15,7 +15,7 @@ def validate_settings(*, order="nlo", mu=2.0, alpha_s=0.293,
     if order == "nlo":
         if infrared_policy != "error" or freeze_scale_gev is not None:
             raise ValueError(
-                "infrared controls apply only to resummed coefficients; NLO has no running-scale integration"
+                "infrared controls apply only to NLL, NNLL and NNNLL resummation. NLO has no running-scale integration"
             )
     else:
         module = _RESUMMED[order]
