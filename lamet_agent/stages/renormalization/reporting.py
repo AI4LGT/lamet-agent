@@ -11,6 +11,7 @@ from typing import Any
 from lamet_agent.stages._reporting import (
     StageReportRecord,
     describe_grid,
+    figure_lines,
     format_value,
     kinematic_series_label,
     output_attrs,
@@ -53,8 +54,8 @@ h_s^{\rm tar}(z)/h_s^{\rm den}(z_s),& |z|>z_s.
 \end{cases}
 $$
 
-The authored prescription is applied sample by sample; the bare matrix element
-is not refitted in this path.
+With origin normalization, each sample uses $h_s(z)/h_s(0)$ separately
+for the target and the denominator before forming the ratio.
 """.strip()
 
 
@@ -160,15 +161,10 @@ def _method_text(records: tuple[StageReportRecord, ...]) -> list[str]:
             formula = _SELF_HYBRID if scheme == "hybrid" else _SELF_MSBAR if scheme == "msbar" else _SELF_RATIO
         elif scheme == "ri_mom":
             title = "RI/MOM renormalization with an external Z(z) table"
-            conjugates = {
-                bool(record.params.get("conjugate", True))
-                for record in records
-                if record.params["strategy"] == strategy and record.params["scheme"] == scheme
-            }
-            conjugate = conjugates != {False}
-            operation = "conj(X_bare)" if conjugate else "X_bare"
             formula = (
-                f"Each sample is multiplied by the supplied complex factor, X_R(z) = {operation} Z(z), "
+                "Each sample is multiplied by the supplied complex factor: "
+                "$X_R(z)=Z(z)X_{\\rm in}(z)$, with $X_{\\rm in}=X_{\\rm bare}^*$ for "
+                "`conjugate=true` and $X_{\\rm in}=X_{\\rm bare}$ otherwise, "
                 "using integer z/a coordinates. Every target coordinate retained after the optional cutoff must "
                 "match a table row. Uncertainties listed for Z are not propagated. "
                 "The RI'/MOM subtraction point is reported in the job settings "
@@ -399,7 +395,7 @@ def _physical_result_label(record: StageReportRecord) -> str:
     if record.params.get("strategy") == "single_spacing_self_renormalization" and record.params["type"] == "fit":
         return r"$\delta m, m_0, \delta m+m_0$ (GeV)"
     if "gpd" in record.output.dims:
-        return "renormalized GPD H/E"
+        return "renormalized GPD " + "/".join(record.output.coords["gpd"])
     return r"$Z_R(z,a)$" if record.params["type"] == "fit" else r"$h^R(z)$"
 
 
@@ -616,7 +612,7 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
             ),
             separate_zero_transfer=True,
         )
-        if apply_records else ["No compatible one-dimensional outputs were available for a stage overview."]
+        if apply_records else []
     )
     grouped_lines = _grouped_overlay_lines(records, artifact_directory)
     all_gpd = bool(records) and all(
@@ -661,7 +657,8 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
             f"{_physical_result_label(record)} | {_coverage_text(record, diagnostics)} | "
             f"{format_value(_sample_count(record, diagnostics))} |"
         )
-    lines.extend(["", "## Stage Overview", "", *overview_lines, *grouped_lines])
+    if overview_lines or grouped_lines:
+        lines.extend(["", "## Stage Overview", "", *overview_lines, *grouped_lines])
     lines.extend(["", *_fit_validation_lines(records, formal_figures)])
 
     for record in records:
@@ -748,7 +745,8 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
                 )
         lines.extend(["", "### Figures", ""])
         if params["type"] == "apply":
-            lines.extend(_formal_figure_lines(formal_figures.get(record.job_id, [])))
+            figures = formal_figures.get(record.job_id)
+            lines.extend(_formal_figure_lines(figures) if figures else figure_lines(record, artifact_directory))
         else:
             lines.append(
                 "Representative fit diagnostics are shown in the factor validation section above; "

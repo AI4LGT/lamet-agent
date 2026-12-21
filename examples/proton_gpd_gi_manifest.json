@@ -624,7 +624,7 @@
       "jobs": [
         {
           "id": "q200_ri",
-          "strategy": "external_denominator",
+          "strategy": "external_factor",
           "type": "apply",
           "scheme": "ri_mom",
           "projector": "pslash",

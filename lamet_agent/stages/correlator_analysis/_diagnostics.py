@@ -232,9 +232,9 @@ def write_fit_artifacts(
         f"model_average={str(model_average).lower()} averaged={averaged_ids or [selected.get('id')]} "
         f"weights={fit_model_weights or [1.0]}",
         *_candidate_log_lines(candidates),
-        "Full-grid center preflight",
     ]
     if isinstance(preflight_fit, Mapping):
+        tuning_lines.append("Full-grid center preflight")
         for fit in preflight_fit.get("fits", []):
             if isinstance(fit, Mapping):
                 label = f"z={fit.get('z')}"

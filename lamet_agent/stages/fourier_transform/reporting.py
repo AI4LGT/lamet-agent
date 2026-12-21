@@ -79,6 +79,11 @@ channel-specific base structures are:
 * DA: two ordered meson endpoints, with pion-only isospin constraints;
 * GPD: the hadron-dependent non-forward endpoint structures.
 
+For full nucleon GPDs the two midpoint frequencies are $\pm\Delta_z/2$.
+When $\Delta_z=0$ they coincide: each of $H,E$ uses one complex coefficient
+per order, $h(z>0)=(C_0+C_1/z)\exp[-(\Lambda+\Lambda_0)z/(\hbar c)]$,
+with $C_1=0$ at LA. This shares the nucleon PDF tail form only.
+
 For the real unpolarized pion valence GPD at $\xi=0$, the initial and final
 longitudinal frequencies coincide. Each transfer has its own fitted amplitudes
 and phase. This channel and the pion valence PDF use the same two-endpoint form
@@ -198,6 +203,13 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
     return write_report(artifact_directory, _report_lines(records, artifact_directory))
 
 
+_PION_PAIR = (
+    r"Per replica, $h=(h_{\xi}^{\rm mid}+h_{-\xi}^{\rm mid})/2$. "
+    r"For a bar-at-origin source $h^{\rm mid}=e^{i(P_f^z-P_i^z)z/(2\hbar c)}h$; "
+    r"midpoint inputs are already aligned."
+)
+
+
 def _report_lines(records: tuple[StageReportRecord, ...], artifact_directory: Path) -> list[str]:
     bg_records = tuple(record for record in records if record.params.get("method") == "backus_gilbert")
     if bg_records:
@@ -206,9 +218,9 @@ def _report_lines(records: tuple[StageReportRecord, ...], artifact_directory: Pa
             lines = _report_lines(ordinary_records, artifact_directory)
             lines.extend(["", "## Backus-Gilbert Jobs", ""])
         else:
-            lines = [
-                "# Fourier Transform Stage Report",
-                "",
+            lines = ["# Fourier Transform Stage Report", ""]
+        lines.extend(
+            [
                 "Backus-Gilbert jobs reconstruct directly from measured coordinate-space samples. The Ioffe phase is "
                 "dimensionless, nu = Pz[GeV] z[fm] / hbarc; the input momentum and coordinate provenance are retained. "
                 "BG already produces the quasi-distribution; it is not followed by a second Fourier transform or a "
@@ -223,13 +235,10 @@ def _report_lines(records: tuple[StageReportRecord, ...], artifact_directory: Pa
                 "$\\nu_i=P_z z_i/(\\hbar c)$, $s_{\\rm im}$ is `input_imag_sign`, and "
                 "$s_x=+1$ for $x<0$ and $-1$ for $x\\ge0$.",
                 "",
-            ]
-        lines.extend(
-            [
                 "| job | $Q^2$ [GeV$^2$] | $\\xi$ | $a$ [fm] | method | $P_z$ [GeV] | "
                 "$z_{\\max}$ requested / used [$a$] | $x_c$ | $\\rho$ | x points | z points | "
-                "mean resolution spread | max resolution spread |",
-                "|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+                "mean resolution spread | max resolution spread | `input_imag_sign` |",
+                "|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
             ]
         )
         for record in bg_records:
@@ -253,11 +262,13 @@ def _report_lines(records: tuple[StageReportRecord, ...], artifact_directory: Pa
                 f"{format_value(diagnostics.get('n_x'))} | "
                 f"{format_value(diagnostics.get('n_z'))} | "
                 f"{format_value(diagnostics.get('resolution_spread_mean'))} | "
-                f"{format_value(diagnostics.get('resolution_spread_max'))} |"
+                f"{format_value(diagnostics.get('resolution_spread_max'))} | {attrs.get('bg_input_imag_sign', 1)} |"
             )
         lines.extend(
             [
                 "",
+                "The sine term changes sign at zero. Plots show both branches separately; a difference "
+                "between the nearest grid points does not establish a physical discontinuity. "
                 "Interpolation at the support boundary can mix a computed coefficient row with the zero row "
                 "from the Q200 reference and reduce the response. Resolution spreads summarize the sine channel "
                 "at the computed nodes using the unregularized penalty moments and regularized coefficients.",
@@ -271,7 +282,13 @@ def _report_lines(records: tuple[StageReportRecord, ...], artifact_directory: Pa
         for record in bg_records:
             lines.extend(artifact_rows(record, artifact_directory))
         for record in bg_records:
-            lines.extend(["", f"## `{record.job_id}`", "", *figure_lines(record, artifact_directory)])
+            attrs = output_attrs(record)
+            lines.extend(["", f"## `{record.job_id}`", ""])
+            if attrs.get("phase_transfer_gpd"):
+                lines.append(f"GPD phase: `{attrs['phase_transfer_gpd']}`. BG uses only measured nonnegative z.")
+                if attrs.get("signed_z_completion") == "gpd_midpoint_average":
+                    lines.append(_PION_PAIR)
+            lines.extend(["", *figure_lines(record, artifact_directory)])
         return lines
     if any(record.params.get("strategy") == "tmd" for record in records):
         lines = [
@@ -330,17 +347,22 @@ def _report_lines(records: tuple[StageReportRecord, ...], artifact_directory: Pa
     ]
     for record in records:
         attrs = dict(output_attrs(record))
-        diagnostics = record.summary.get("diagnostics", {})
-        lines.append(
-            f"| `{record.job_id}` | `{attrs.get('target_observable', 'n/a')}` / "
-            f"`{attrs.get('polarization', 'n/a')}` | {format_value(attrs.get('momentum_gev'))} | "
-            f"`{attrs.get('sector', record.params['scheme_scan']['sector'])}` / "
-            f"`{attrs.get('source_component', 'n/a')}` / `{attrs.get('output_component', 'n/a')}` | "
-            f"{format_value(_json_attr(attrs, 'selected_range'))} | "
-            f"{format_value(diagnostics.get('selected_fit_model_labels'))} | "
-            f"{format_value(diagnostics.get('selected_Q'))} | {format_value(diagnostics.get('selected_chi2_dof'))} | "
-            f"{format_value(getattr(record.output, 'n_sample', None))} |"
-        )
+        channels = record.artifact_directory / "diagnostics/channels.json"
+        rows = (json.loads(channels.read_text(encoding="utf-8"))
+                if "diagnostics/channels.json" in record.summary.get("artifacts", ()) else [record.summary])
+        for row in rows:
+            diagnostics = row.get("diagnostics", {})
+            channel = ", ".join(str(value) for value in row.get("coordinates", {}).values())
+            lines.append(
+                f"| `{record.job_id}` {channel} | `{attrs.get('target_observable', 'n/a')}` / "
+                f"`{attrs.get('polarization', 'n/a')}` | {format_value(attrs.get('momentum_gev'))} | "
+                f"`{attrs.get('sector', record.params['scheme_scan']['sector'])}` / "
+                f"`{attrs.get('source_component', 'n/a')}` / `{attrs.get('output_component', 'n/a')}` | "
+                f"{diagnostics.get('selected_range_label') if channel else format_value(_json_attr(attrs, 'selected_range'))} | "
+                f"{format_value(diagnostics.get('selected_fit_model_labels'))} | "
+                f"{format_value(diagnostics.get('selected_Q'))} | {format_value(diagnostics.get('selected_chi2_dof'))} | "
+                f"{format_value(getattr(record.output, 'n_sample', None))} |"
+            )
     is_gpd = any(str(output_attrs(record).get("target_observable", "")).lower() == "gpd" for record in records)
     gpd_overview_ylabel = {
         "real": "quasi GPD (real)" if is_gpd else r"$\mathrm{Re}\,\tilde q(x)$",
@@ -433,10 +455,14 @@ def _report_lines(records: tuple[StageReportRecord, ...], artifact_directory: Pa
                 "",
                 "### Selected Fit",
                 "",
-                f"- Selected range: `{diagnostics.get('selected_range_label', 'n/a')}`",
-                f"- Selected models: {format_value(diagnostics.get('selected_fit_model_labels'))}",
-                f"- Model weights: {format_value(diagnostics.get('fit_model_weights'))}",
-                f"- DA phase transfer: {format_value(attrs.get('phase_transfer_da'))}",
+                *(["See the per-channel ranges above and the model weights in the candidate table below."]
+                  if diagnostics.get("channel_count") else [
+                      f"- Selected range: `{diagnostics.get('selected_range_label', 'n/a')}`",
+                      f"- Selected models: {format_value(diagnostics.get('selected_fit_model_labels'))}",
+                      f"- Model weights: {format_value(diagnostics.get('fit_model_weights'))}",
+                  ]),
+                *([f"- DA phase transfer: {format_value(attrs['phase_transfer_da'])}"]
+                  if attrs.get("target_observable") == "da" else []),
                 *fallback_notice,
                 "",
                 "### Result Context",
@@ -464,9 +490,12 @@ def _report_lines(records: tuple[StageReportRecord, ...], artifact_directory: Pa
                         "| GPD phase transfer / completion | "
                         f"`{attrs.get('phase_transfer_gpd', 'n/a')}` / "
                         f"`{attrs.get('gpd_completion_mode', 'n/a')}` |",
-                        *([r"| Pion midpoint average per replica | $h(z)=[e^{i\phi}h_\xi(z)+e^{-i\phi}h_{-\xi}(z)]/2$, "
-                           r"$\phi=(P_f^z-P_i^z)z/(2\hbar c)$; $h(-z)=h(z)^*$ before tail fitting. |"]
+                        *([r"| Pion midpoint average per replica | " + _PION_PAIR + r" $h(-z)=h(z)^*$. |"]
                           if attrs.get("signed_z_completion") == "gpd_midpoint_average" else []),
+                        *([r"| Single midpoint flow | $h(-z)=h(z)^*$ for the even pion channel. "
+                           r"Only measured $z>0$ constrain the tail; reflected points add no observations. |"]
+                          if attrs.get("gpd_completion_mode") == "single_flow"
+                          and attrs.get("hadron") == "pion" and attrs.get("phase_transfer_gpd") == "mid_at_0" else []),
                         "| GPD case coverage | "
                         f"`{attrs.get('gpd_case_coverage', 'n/a')}`; "
                         f"{attrs.get('gpd_case_count', 'n/a')} cases |",
@@ -527,8 +556,8 @@ def _report_lines(records: tuple[StageReportRecord, ...], artifact_directory: Pa
                     f"{format_value(attrs.get('output_scale'))}. Sector is authored in "
                     "`scheme_scan`; source component and scale are derived from the target, polarization, "
                     "and sector. For a non-full GPD, the signed-y transform is projected afterward "
-                    "using the polarization relation; a full GPD leaves the complex Fourier result "
-                    "unprojected."
+                    "using the polarization relation. Full GPD skips this sector projection; "
+                    "`output_component` records whether the real part or both components are returned."
                 ),
                 "",
                 "| field | meaning |",
@@ -552,8 +581,8 @@ def _report_lines(records: tuple[StageReportRecord, ...], artifact_directory: Pa
                 ),
                 (
                     "| `phase_transfer_gpd`, `gpd_completion_mode` | GPD endpoint convention and "
-                    "how signed z was completed: measured data, an exchanged-flow partner, or the "
-                    "Q200 unpolarized H/E zero-skewness relation. |"
+                    "signed z from measurements, a single flow, paired flows, or projected H/E "
+                    "at zero (Q200) or nonzero skewness. |"
                 ),
                 (
                     "| `zmax_ext_fm` | Maximum physical separation of the finite transform, "

@@ -452,8 +452,8 @@ def test_matching_plot_slices_gpd_flavor_and_preserves_non_x_units(tmp_path, mon
     )
     assert layouts[0]["legend_below"] is True
     assert "$Q^2=0.40" in layouts[0]["title"]
-    assert any("gpd=H" in label and "flavor=u-d" in label for label, _, _ in curves)
-    assert any("gpd=E" in label and "flavor=u+d" in label for label, _, _ in curves)
+    assert any("$H$" in label and "flavor=u-d" in label for label, _, _ in curves)
+    assert any("$E$" in label and "flavor=u+d" in label for label, _, _ in curves)
     assert all("Q^2" not in label and r"\xi=" not in label for label, _, _ in curves)
     units = json.loads(context.output.attrs["units"])
     assert units == {"values": "dimensionless", "gpd": "dimensionless", "flavor": "dimensionless", "x": "dimensionless"}

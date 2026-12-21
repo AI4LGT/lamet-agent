@@ -24,7 +24,7 @@ from lamet_agent.plotting import (
     series_color,
     start_plot,
 )
-from lamet_agent.stages._reporting import kinematic_series_label
+from lamet_agent.stages._reporting import GPD_LABELS, kinematic_series_label
 
 Z_FM_LABEL = r"$z\,[\mathrm{fm}]$"
 INVERSE_LATTICE_SPACING_LABEL = r"$a^{-1}\,[\mathrm{GeV}]$"
@@ -206,7 +206,7 @@ def render_result(
             labels = []
             for dim, coordinate in zip(component_dims, coordinate_values):
                 component = component.at(dim, coordinate)
-                labels.append(f"{dim}={coordinate}")
+                labels.append(GPD_LABELS.get(coordinate, f"{dim}={coordinate}") if dim == "gpd" else f"{dim}={coordinate}")
             component_label = ", ".join(labels if is_gpd else [base_label, *labels])
             if single_component and np.iscomplexobj(component.values):
                 selected = component.real if fitting_component == "re" else component.imag

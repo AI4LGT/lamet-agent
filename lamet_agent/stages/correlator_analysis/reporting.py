@@ -89,7 +89,11 @@ two-point correlators and projected three-point ratios. For each replica,
 case, flavor, direction and z, the fitted projected matrix elements satisfy
 $\Pi_\alpha(z)=\sum_k C_{\alpha k}(P_i,P_f,m_N,z)A_k(z)$; explicit powers
 of the Wilson-line coordinate enter both the channel matrix and the H/E
-projection at that z. At zero skewness the Lorentz-invariant choice gives
+projection at that z. With $\bar P_z=(P_f^z+P_i^z)/2$, $\Delta=P_f-P_i$,
+$\xi_z=-\Delta_z/(2\bar P_z)$ and $Q^2=|\boldsymbol\Delta|^2-(E_f-E_i)^2$,
+the vector Lorentz-invariant projection (arXiv:2508.17998, Eqs. 34-35) is
+$$H=A_1-2\xi_z A_3,\qquad E=-H+2A_5+2z\bar P_z A_6+2z\Delta_z A_8.$$
+Products of momenta and distances use lattice units. At zero skewness this gives
 $H=A_1$ and $E=-A_1+2A_5+2(z/a)(aP_z)A_6$. The requested H/E combinations
 are formed only when they lie in the identifiable row space of the projected
 coefficient matrix. The operator phase is applied before this
@@ -118,13 +122,16 @@ the configured $i$ correction. The nucleon dispersion relation built from
 `nucleon_mass_lattice` supplies the energies in both the projection coefficients
 and $t$; the general `t_energy_source` setting applies to non-forward fits
 without this decomposition.
-The alternative `standard` choice uses the asymmetric-frame $\gamma^0$
-projections of Eqs. (46)-(47), including their $z$-dependent $A_4$, $A_6$,
-and $A_8$ coefficients; the selected definition is recorded with the result.
-The current coefficient interface is restricted to the validated Q200 orbit
-with $P_f^\\perp=0$ and $\\xi=0$; symmetric-frame and general nonzero-$\\xi$
-decomposition are not implemented. Here `fitting_form="Breit"` denotes equal
-source and sink momenta, not an equal-energy nonforward Breit frame.
+The alternative `standard` definition uses the Euclidean temporal current
+(arXiv:2508.17998, Eqs. 32–33). Let $D=E_f-E_i$, $S=E_f+E_i$,
+$r=2D/S$, $p=P_f^z$ and $B=A_6+rA_8$. Then
+$$H_t=A_1+rA_3+\frac{m_N^2 D z}{S p}A_4+z(\Delta_z-E_fD/p)B,\qquad
+E_t=-H_t+2A_5-\frac{m_N^2 z}{p}A_4+\frac{zE_f S}{p}B.$$
+Only the nonzero local columns $A_1,A_3,A_5$ enter the phase diagnostic.
+Here $P_f^\perp=0$; the final longitudinal momentum enters the spin sums,
+while the Fourier boost is the average. With amplitude_phase enabled the
+reference conversion is $A(z)\mapsto A(z)^* e^{-i\pi (z/a)\Delta n_z/L_s}$;
+otherwise the supplied data must already use the midpoint convention.
 """.strip()
 
 _TMDWF_METHOD = r"""
@@ -307,7 +314,34 @@ def _method_lines(records: tuple[StageReportRecord, ...]) -> list[str]:
     if any(record.params.get("analysis_method") == "lanczos" for record in records):
         lines.extend([_LANCZOS_METHOD, ""])
     if any(record.summary.get("result") == "gpd_h_e" for record in records):
-        lines.extend([_GPD_PROJECTION_METHOD, ""])
+        polarizations = {output_attrs(r).get("polarization", "unpolarized") for r in records
+                         if r.summary.get("result") == "gpd_h_e"}
+        if "unpolarized" in polarizations:
+            lines.extend([_GPD_PROJECTION_METHOD, ""])
+        if polarizations - {"unpolarized"}:
+            lines.extend([r"""
+Each projected ratio $\Pi$ uses the NonBreit matrix element $h_{\rm NB}$
+defined above, including the sign of the source and sink overlaps.
+For each replica solve $\Pi=C F$ in the asymmetric frame $P_f^\perp=0$,
+$\Delta=P_f-P_i$, $P=(P_f+P_i)/2$, $\xi_z=-\Delta_3/(2P_3)$.
+With Euclidean $\gamma_5=\gamma_1\gamma_2\gamma_3\gamma_4$,
+$S=m+E\gamma_4-i\mathbf p\cdot\boldsymbol\gamma$, the rows are
+$C_{\nu k}=\mathrm{Tr}[\Gamma_\nu S_f B_k S_i]/(2\sqrt{E_f E_i(E_f+m)(E_i+m)})$,
+$\Gamma_0=(1+\gamma_4)/4$, $\Gamma_k=\Gamma_0 i\gamma_5\gamma_k$.
+These standard quasi form factors use complex projected ratios directly.
+Average the signed-link estimates as $[F(z)+F(-z)^*]/2$ at fixed skewness;
+this is not an average over exchanged momenta. Input is midpoint by default;
+the optional reference conversion conjugates and applies $e^{-i\pi(z/a)\Delta n_z/L_s}$.
+""".strip(), ""])
+        if "helicity" in polarizations:
+            lines.extend([r"Axial (arXiv:2008.10573, Eq. 3): "
+                          r"$B=(\gamma_3\gamma_5,-i\Delta_3\gamma_5/(2m))$ for "
+                          r"$(\widetilde H,\widetilde E)$. At $\Delta_3=0$ only $\widetilde H$ is observable.", ""])
+        if "transversity" in polarizations:
+            lines.extend([r"Tensor, $j=1,2$, $i\sigma_M^{3j}=\gamma_3\gamma_j$ (Euclidean gamma matrices): "
+                          r"$B=(\gamma_3\gamma_j,i(\gamma_3\Delta_j-\gamma_j\Delta_3)/(2m),"
+                          r"(P_3\Delta_j-P_j\Delta_3)/m^2,i(\gamma_3P_j-\gamma_jP_3)/m)$ for "
+                          r"$(H_T,E_T,\widetilde H_T,\widetilde E_T)$.", ""])
     return lines
 
 
@@ -670,11 +704,10 @@ def _application_summary_lines(record: StageReportRecord) -> list[str]:
             "",
             "### GPD Phase and Case Consistency",
             "",
-            "The phase diagnostic compares the fraction of z=0 projected amplitudes with imaginary part above 3σ, "
-            "with and without the configured i-phase correction. The case check compares H/E real and imaginary "
-            "samples across equivalent cases for 0 < z/a ≤ 8; it is a consistency diagnostic.",
+            "The case check compares equivalent projections at 0 < z/a ≤ 8. "
+            "Only vector channels use a separate z=0 diagnostic for the optional i-phase correction.",
             "",
-            f"- Phase diagnostic: {format_value(phase)}",
+            *([f"- Phase diagnostic: {format_value(phase)}"] if phase else []),
             f"- Per-case kinematics: {format_value(cases)}",
             f"- Case-consistency points: {len(consistency)}",
         ])
@@ -928,7 +961,7 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
     if any(record.summary.get("result") == "gpd_h_e" for record in records):
         lines.extend([
             "",
-            "H/E center fit quality uses the minimum Q and largest chi2/dof across tuned channels and z.",
+            "GPD center fit quality uses the minimum Q and largest chi2/dof across tuned channels and z.",
         ])
     lines.extend(
         [
@@ -947,11 +980,7 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
                     if scan_axis == "Pz"
                     else r"$z~/~a$"
                 ),
-                ylabel=(
-                    "GPD H/E"
-                    if any(record.summary.get("result") == "gpd_h_e" for record in records)
-                    else "bare matrix element"
-                ),
+                ylabel="bare matrix element",
                 legend_below=has_gpd,
                 scale_gpd_z_by_spacing=scan_axis is None,
                 separate_zero_transfer=scan_axis is None and has_gpd,
@@ -1156,7 +1185,7 @@ def write_stage_report(*, records: tuple[StageReportRecord, ...], artifact_direc
                     )
                 if attrs.get("he_definition") is not None and attrs.get("nucleon_mass_lattice") is not None:
                     gpd_context.append(
-                        f"- H/E definition: `{attrs.get('he_definition')}`; nucleon mass: "
+                        f"- GPD definition: `{attrs.get('he_definition')}`; nucleon mass: "
                         f"$m_N a={format_value(attrs.get('nucleon_mass_lattice'))}$"
                     )
                 if attrs.get("i_phase_correction") is not None and attrs.get("amplitude_phase") is not None:

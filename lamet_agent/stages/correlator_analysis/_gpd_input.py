@@ -1,4 +1,4 @@
-"""Adapt descriptor channels to the Q200 correlator analysis."""
+"""Adapt descriptor channels to the GPD correlator analysis."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ import numpy as np
 
 from lamet_agent.data import EnsembleData
 from . import physics
+
+
 def gpd_two_points(two, case, source, sink):
     matches = []
     for momentum in (source, sink):
@@ -23,8 +25,9 @@ def gpd_two_points(two, case, source, sink):
 
 
 def gpd_three_points(records, z_coords):
-    """Return ordinary sample,tsep,tau,z correlators for the Q200 fit lanes."""
+    """Return ordinary sample,tsep,tau,z correlators for the projected GPD fit lanes."""
     template = records[0]
+    rows = physics.GPD_CHANNELS[str(template.attrs.get("polarization", "unpolarized")).lower()]
     source = tuple(json.loads(template.attrs["source_momentum"]))
     sink = tuple(json.loads(template.attrs["sink_momentum"]))
     tseps = sorted({int(record.attrs["source_sink_separation"]) for record in records})
@@ -50,13 +53,13 @@ def gpd_three_points(records, z_coords):
             (int(item.attrs["source_sink_separation"]), item.attrs["projector"], item.attrs["gamma"]): item
             for item in records
         }
-        expected = {(tsep, projector, gamma) for tsep in tseps for projector, gamma in physics.CHANNELS}
+        expected = {(tsep, projector, gamma) for tsep in tseps for projector, gamma in rows}
         if len(records) != len(expected) or set(channels) != expected:
             raise ValueError("packed Q200 inputs require one record per tsep, projector and current")
         if any(list(item.coords["packed_component"]) != list(range(8)) for item in records):
             raise ValueError("packed Q200 inputs require eight ordered real/imaginary components")
         values_by_tsep = [
-            physics.flavor_combinations(np.stack([channels[(tsep, *key)].values for key in physics.CHANNELS], axis=1))
+            physics.flavor_combinations(np.stack([channels[(tsep, *key)].values for key in rows], axis=1))
             for tsep in tseps
         ]
     else:
@@ -70,30 +73,30 @@ def gpd_three_points(records, z_coords):
             if key in leaves:
                 raise ValueError(f"duplicate Q200 channel {key}")
             leaves[key] = item
-        expected = {(tsep, gamma, flavor, direction) for tsep in tseps for gamma in physics.GAMMAS
+        expected = {(tsep, gamma, flavor, direction) for tsep in tseps for _, gamma in rows
                     for flavor in ("u", "d") for direction in ("plus", "minus")}
         if set(leaves) != expected or len({item.coords["stout"][0] for item in records}) != 1:
             raise ValueError("Q200 requires every tsep/current/flavor/direction and one common stout level")
         values_by_tsep = []
         for tsep in tseps:
             packed_channels = []
-            for proj, gamma in physics.CHANNELS:
+            for proj, gamma in rows:
                 packed = []
-                for flavor, direction in (("d", "plus"), ("d", "minus"), ("u", "plus"), ("u", "minus")):
-                    item = leaves[tsep, gamma, flavor, direction]
+                for flavor, direction in physics.RAW_COLUMNS:
+                    item = leaves[tsep, gamma, flavor, "plus" if direction == "z+" else "minus"]
                     raw = np.asarray(item.values)[:, 0, list(item.coords["projection"]).index(proj)]
                     packed.extend((raw.real, raw.imag))
                 packed_channels.append(np.stack(packed, axis=-1))
             values_by_tsep.append(physics.flavor_combinations(np.stack(packed_channels, axis=1)))
     values = np.zeros(
-        (template.n_sample, len(physics.CHANNELS), len(physics.FLAVORS), len(physics.DIRECTIONS),
+        (template.n_sample, len(rows), len(physics.FLAVORS), len(physics.DIRECTIONS),
          len(tseps), max(tseps) + 1, len(z_coords)),
         dtype=complex,
     )
     for index, tsep in enumerate(tseps):
         values[:, :, :, :, index, :tsep + 1, :] = values_by_tsep[index]
     lanes = {}
-    for channel in range(len(physics.CHANNELS)):
+    for channel in range(len(rows)):
         for flavor in range(len(physics.FLAVORS)):
             for direction in range(len(physics.DIRECTIONS)):
                 lane = EnsembleData(
@@ -103,10 +106,11 @@ def gpd_three_points(records, z_coords):
                     ["tsep", "tau", "z"],
                     {"tsep": tseps, "tau": list(range(max(tseps) + 1)), "z": z_coords},
                     attrs={
-                        **template.attrs,
+                        **{k: v for k, v in template.attrs.items() if k != "current_operator"},
                         "source_sink_separation": None,
                         "source_sink_separations": json.dumps(tseps),
-                        "gpd_channel": json.dumps(physics.CHANNELS[channel]),
+                        "projector": rows[channel][0],
+                        "gamma": rows[channel][1],
                         "gpd_flavor": physics.FLAVORS[flavor],
                         "gpd_direction": physics.DIRECTIONS[direction],
                     },

@@ -11,7 +11,7 @@ from lamet_agent.kernels.implementation import HBAR_C_GEV_FM
 from lamet_agent.parallel import FitNumericalError
 from lamet_agent.plotting import configure_plot, errorline, save_figure, start_plot
 from lamet_agent.stages._kinematics import _longitudinal_skewness
-from lamet_agent.stages._reporting import kinematic_series_label
+from lamet_agent.stages._reporting import GPD_LABELS, kinematic_series_label
 from lamet_agent.ui import log
 from lamet_agent.stages.correlator_analysis._diagnostics import write_fit_artifacts
 from lamet_agent.stages.correlator_analysis.physics import (
@@ -118,6 +118,10 @@ def _apply_ordinary_candidate(
     if gpd_settings is not None:
         three_points = [value for value in correlators.values() if value.attrs.get("correlator_type") == "three_point"]
         two_points = [value for value in correlators.values() if value.attrs.get("correlator_type") == "two_point"]
+        polarization = str(three_points[0].attrs.get("polarization", "unpolarized")).lower()
+        vector = polarization == "unpolarized"
+        channels = physics.GPD_CHANNELS[polarization]
+        components = physics.GPD_COMPONENTS[polarization]
         cases = sorted({int(value.attrs["gpd_case"]) for value in three_points})
         flavors = list(gpd_settings.get("flavors", physics.FLAVORS))
         z_lattice = np.asarray(three_points[0].coords["z"], dtype=float)
@@ -130,9 +134,10 @@ def _apply_ordinary_candidate(
             )) or not np.array_equal(record.array.coords["resample"], resample_template.array.coords["resample"])):
                 raise ValueError("GPD cases must share one configuration and resampling identity")
         source_momenta, sink_momenta, kinematics, he_by_case = {}, {}, {}, {}
-        apply_i_phase = bool(gpd_settings.get("i_phase_correction", False))
-        local_by_phase = {False: [], True: []}
-        preflight_fits, application_fits, sample_failures = [], [], []
+        apply_i_phase = vector and bool(gpd_settings.get("i_phase_correction", False))
+        amplitude_phase = bool(gpd_settings.get("amplitude_phase", vector))
+        local_by_phase = {False: [], True: []} if vector else {}
+        application_fits, sample_failures = [], []
         reference_t, reference_xi = None, None
         for case in cases:
             records = [value for value in three_points if int(value.attrs["gpd_case"]) == case]
@@ -142,7 +147,7 @@ def _apply_ordinary_candidate(
             initial, final = gpd_two_points(two_points, case, source, sink)
             lanes = gpd_three_points(records, list(template.coords["z"]))
             case_values = np.empty(
-                (template.n_sample, len(flavors), len(physics.DIRECTIONS), len(z_lattice), len(physics.CHANNELS)),
+                (template.n_sample, len(flavors), len(physics.DIRECTIONS), len(z_lattice), len(channels)),
                 dtype=complex,
             )
             for (channel, flavor, direction), three in lanes.items():
@@ -150,20 +155,13 @@ def _apply_ordinary_candidate(
                     continue
                 correlators_by_lane = {"initial": initial, "final": final, "three": three}
                 log(
-                    f"Preflighting GPD matrix candidate {candidate['id']} "
-                    f"case={case} channel={channel} flavor={flavor} direction={direction}..."
-                )
-                _, preflight_fit = fit_matrix_element_samples(
-                    correlators_by_lane, **application_kwargs, tune_z=None, fit_samples=False
-                )
-                log(
                     f"Running GPD sample fits candidate {candidate['id']} "
                     f"case={case} channel={channel} flavor={flavor} direction={direction}..."
                 )
                 fitted, application_fit = fit_matrix_element_samples(correlators_by_lane, **application_kwargs)
                 flavor_name = physics.FLAVORS[flavor]
                 direction_name = physics.DIRECTIONS[direction]
-                projector, gamma = physics.CHANNELS[channel]
+                projector, gamma = channels[channel]
                 flavor_index = flavors.index(flavor_name)
                 case_values[:, flavor_index, direction, :, channel] = fitted.values
                 lane = {
@@ -173,13 +171,12 @@ def _apply_ordinary_candidate(
                     "gpd_direction": direction_name,
                     "gpd_lane": f"case={case}, projector={projector}, gamma={gamma}, {flavor_name}, {direction_name}",
                 }
-                preflight_fits.extend({**fit, **lane, "sample0_plot": None} for fit in preflight_fit["fits"])
                 application_fits.extend({**fit, **lane, "sample0_plot": None} for fit in application_fit["fits"])
                 sample_failures.extend({**failure, **lane} for failure in application_fit["sample_failures"])
             local = case_values[..., z0_index, :]
             if apply_i_phase:
                 case_values = physics.apply_i_phase(case_values, channel_axis=-1)
-            else:
+            elif vector:
                 local = physics.apply_i_phase(local, channel_axis=-1)
             lattice_spacing_fm = float(template.ensemble.a_s)
             kin = physics.kinematics_gev(
@@ -198,25 +195,27 @@ def _apply_ordinary_candidate(
             ):
                 raise ValueError(f"case {case} has Q^2 or xi inconsistent with reference case {cases[0]}")
             coefficients_by_z, weights_by_z = [], []
-            for z_index, z_value in enumerate(z_lattice):
+            for z_value in (z_lattice if vector else [0.0]):
                 coefficients = np.stack([
-                    physics.coefficient_matrix(kin, direction_sign * float(z_value))
-                    for direction_sign in (1.0, -1.0)
+                    physics.coefficient_matrix(kin, direction_sign * float(z_value), polarization)
+                    for direction_sign in ((1.0, -1.0) if vector else (1.0,))
                 ])
                 coefficients_by_z.append(coefficients)
-                h_coeff, e_coeff = physics.he_coefficients(
-                    source, sink[2], z_lattice=float(z_value),
-                    spatial_extent=int(template.ensemble.L_s),
-                    nucleon_mass_lattice=float(gpd_settings["nucleon_mass_lattice"]),
-                    definition=str(gpd_settings.get("he_definition", "lorentz_invariant")),
-                )
-                weights = np.stack([h_coeff, e_coeff])
-                if sink[2] < 0:
-                    weights *= physics.PT_SIGNS
+                if vector:
+                    weights = np.stack(physics.he_coefficients(
+                        source, sink[2], z_lattice=float(z_value), spatial_extent=int(template.ensemble.L_s),
+                        nucleon_mass_lattice=float(gpd_settings["nucleon_mass_lattice"]),
+                        definition=str(gpd_settings.get("he_definition", "lorentz_invariant")),
+                    ))
+                    if sink[2] < 0:
+                        weights *= physics.PT_SIGNS
+                else:
+                    components = components[:coefficients.shape[-1]]
+                    weights = np.eye(len(components))
                 for direction, direction_coefficients in enumerate(coefficients):
                     identifiable, rank = physics.identifiable_combinations(direction_coefficients, weights)
                     if not identifiable.all():
-                        names = ", ".join(name for name, valid in zip(("H", "E"), identifiable) if not valid)
+                        names = ", ".join(name for name, valid in zip(components, identifiable) if not valid)
                         raise ValueError(
                             f"case {case}, direction={physics.DIRECTIONS[direction]}, z/a={z_value:g} "
                             f"cannot identify {names} (rank {rank})"
@@ -232,23 +231,21 @@ def _apply_ordinary_candidate(
                     for direction in range(len(physics.DIRECTIONS))
                 ], axis=2)
                 for z_index in range(len(z_lattice))
-            ], axis=-2)
+            ], axis=-2) if vector else physics.decompose(case_values, coefficients_by_z[0][0])
             # Only z=0 enters the alternate-phase diagnostic; both directions share C(0).
-            local_by_phase[apply_i_phase].append(amplitudes[..., z0_index, :].copy())
-            local_by_phase[not apply_i_phase].append(physics.decompose(local, coefficients_by_z[z0_index][0]))
-            if bool(gpd_settings.get("amplitude_phase", True)):
+            if vector:
+                local_by_phase[apply_i_phase].append(amplitudes[..., z0_index, :].copy())
+                local_by_phase[not apply_i_phase].append(physics.decompose(local, coefficients_by_z[z0_index][0]))
+            if amplitude_phase:
                 amplitudes = physics.reference_amplitude_phase(
                     amplitudes,
                     z_lattice=z_lattice,
                     q3=sink[2] - source[2],
                     spatial_extent=int(template.ensemble.L_s),
                 )
-            amplitudes = physics.to_reference_convention(amplitudes, sink[2])
-            he_by_case[case] = np.stack([
-                np.stack([amplitudes[:, :, z_index, :] @ weights_by_z[z_index, 0],
-                          amplitudes[:, :, z_index, :] @ weights_by_z[z_index, 1]], axis=1)
-                for z_index in range(len(z_lattice))
-            ], axis=-1)
+            amplitudes = physics.to_reference_convention(amplitudes, sink[2], physics.PT_SIGNS if vector else 1)
+            he_by_case[case] = (np.einsum("bfza,zga->bgfz", amplitudes, weights_by_z) if vector
+                                else amplitudes.transpose(0, 3, 1, 2))
         phase_diagnostics = {}
         for with_phase, phase_amplitudes in local_by_phase.items():
             local = np.stack(phase_amplitudes, axis=1)[..., list(physics.H_E_AMPLITUDES)]
@@ -261,7 +258,7 @@ def _apply_ordinary_candidate(
         case_consistency_z = np.flatnonzero((z_lattice > 0) & (z_lattice <= 8))
         case_consistency = []
         if len(cases) > 1:
-            for gpd_index, gpd in enumerate(("H", "E")):
+            for gpd_index, gpd in enumerate(components):
                 for flavor_index, flavor in enumerate(flavors):
                     for part in ("real", "imag"):
                         values = getattr(
@@ -279,20 +276,22 @@ def _apply_ordinary_candidate(
         he = case_values_by_kinematic.mean(axis=1)
         base = three_points[0]
         anchor = kinematics[cases[0]]
+        q200 = vector and reference_xi == 0
+        average_pz = anchor["P3"] - 0.5 * anchor["Qz"]
         attrs = {
-            **base.attrs,
+            **{k: v for k, v in base.attrs.items()
+               if k not in ("gamma", "current_operator", "projector", "gpd_case", "gpd_flavor", "gpd_direction")},
             "configuration_ids": json.dumps(context.state.get("correlator_configuration_ids", [])),
             "resample_group": str(context.state.get("correlator_resample_group", base.attrs.get("resample_group", ""))),
             "resample_id": base.attrs.get("resample_id", ""),
             "replica_frame_id": base.attrs.get("replica_frame_id", ""),
             "resample_lineage": base.attrs.get("resample_lineage", "{}"),
             "resample_mode": str(context.manifest["metadata"]["resample_mode"]),
-            "quantity": "selected-case and direction-averaged H and E GPDs",
+            "quantity": "selected-case and direction-averaged " + ", ".join(components) + " GPDs",
             "target_observable": "gpd",
             "observable": "gpd",
-            "polarization": "unpolarized",
-            # Q200 combines g0–g3 currents into H/E with gamma-t matching.
-            "kernel_operator": "gt",
+            "polarization": polarization,
+            "kernel_operator": physics.GPD_OPERATORS[polarization],
             "source_momentum": json.dumps(source_momenta[cases[0]]),
             "sink_momentum": json.dumps(sink_momenta[cases[0]]),
             "initial_momentum": json.dumps(source_momenta[cases[0]]),
@@ -303,9 +302,10 @@ def _apply_ordinary_candidate(
             "z_unit": "fm",
             "coord_unit": "fm",
             "units": json.dumps({"values": "dimensionless", "z": "fm"}),
-            "phase_convention": "Q200 PT z-direction symmetrization and selected-case averaging",
-            "Pz_gev": float(anchor["P3"]),
-            "momentum_gev": float(anchor["P3"]),
+            "phase_convention": ("Q200 " if q200 else "") + "PT z-direction symmetrization and selected-case averaging",
+            "phase_transfer_gpd": "mid_at_0",
+            "Pz_gev": float(average_pz),
+            "momentum_gev": float(average_pz),
             "initial_energy_gev": float(anchor["Ei"]),
             "final_energy_gev": float(anchor["Ef"]),
             "transfer_momentum_gev": json.dumps([float(anchor[key]) for key in ("Qx", "Qy", "Qz")]),
@@ -319,12 +319,13 @@ def _apply_ordinary_candidate(
             "gpd_case_count": len(cases),
             "gpd_case_ids": json.dumps(cases),
             "gpd_case_coverage": (
+                "asymmetric_frame" if not q200 else
                 "full_q200_orbit" if sorted(map(int, cases)) == list(range(1, 9)) else "selected_q200_subset"
             ),
-            "he_definition": str(gpd_settings.get("he_definition", "lorentz_invariant")),
+            "he_definition": gpd_settings.get("he_definition", "lorentz_invariant") if vector else "standard",
             "nucleon_mass_lattice": float(gpd_settings["nucleon_mass_lattice"]),
             "i_phase_correction": int(apply_i_phase),
-            "amplitude_phase": int(bool(gpd_settings.get("amplitude_phase", True))),
+            "amplitude_phase": int(amplitude_phase),
             "method": "lsqfit",
             "fitting_form": str(settings["fitting_form"]),
             "fit_scope": json.dumps(candidate["fit_scope"]),
@@ -333,11 +334,11 @@ def _apply_ordinary_candidate(
         }
         output = EnsembleData(
             base.ensemble, base.resample, list(he), ["gpd", "flavor", "z"],
-            {"gpd": ["H", "E"], "flavor": flavors, "z": z_fm.tolist()},
+            {"gpd": list(components), "flavor": flavors, "z": z_fm.tolist()},
             attrs=attrs, name="gpd_h_e",
         )
         output.array = output.array.assign_coords(resample=base.array.coords["resample"])
-        return output, {"fits": preflight_fits}, {
+        return output, None, {
             "fits": application_fits,
             "sample_failures": sample_failures,
             "n_failed_samples": len(sample_failures),
@@ -581,6 +582,8 @@ def run(context: ToolContext, *, candidate_id: str) -> dict[str, object]:
         )
         if xi is not None:
             data.array.attrs["xi"] = xi
+            if target_observable == "gpd":
+                data.array.attrs["momentum_gev"] = 0.5 * (initial_pz + final_pz)
         fits = selected.get("application_fit", {}).get("fits", [])
         energy_fits = [fit for fit in fits if fit.get("E0_i") is not None and fit.get("E0_f") is not None]
         source = settings.get("t_energy_source", "fit")
@@ -712,11 +715,7 @@ def run(context: ToolContext, *, candidate_id: str) -> dict[str, object]:
         sample_error_mode = str(context.manifest["metadata"]["sample_error_mode"])
         if settings.get("decompose_gpd") is not None:
             z_over_a = np.asarray(data.coords["z"], dtype=float) / float(data.ensemble.a_s)
-            gpd_label = (
-                f"$Q^2={float(data.attrs['Q2_gev2']):.3g}\\,\\mathrm{{GeV}}^2$, "
-                f"$\\xi={float(data.attrs['xi']):.3g}$, "
-                f"$a={float(data.ensemble.a_s):.3g}\\,\\mathrm{{fm}}$"
-            )
+            gpd_label = kinematic_series_label(data.attrs, spacing_fm=data.ensemble.a_s, fallback=context.job_id)
             components = {
                 "re": ("real",),
                 "im": ("imag",),
@@ -730,11 +729,12 @@ def run(context: ToolContext, *, candidate_id: str) -> dict[str, object]:
                         errorline(
                             z_over_a,
                             center[gpd_index, flavor_index],
-                            label=f"{gpd}, {flavor}, {gpd_label}",
+                            label=f"{GPD_LABELS.get(gpd, gpd)}, {flavor}",
                         )
                 configure_plot(
                     xlabel=r"$z/a$",
-                    ylabel=f"GPD H/E ({part})",
+                    ylabel=f"Bare matrix element ({part})",
+                    title=gpd_label,
                     legend=True,
                     legend_below=True,
                 )

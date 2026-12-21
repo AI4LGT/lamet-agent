@@ -1797,14 +1797,23 @@ def matrix_element_samples(
 
 # Nucleon GPD ratio and amplitude decomposition kernels, ported from PR #46.
 PROJECTORS: tuple[int, ...] = (13, 4, 5, 6)
-GAMMAS: tuple[str, ...] = ("g0", "g1", "g2", "g3")
+GAMMAS: tuple[str, ...] = ("gt", "gx", "gy", "gz")
 CHANNELS: tuple[tuple[int, str], ...] = tuple((proj, gamma) for proj in PROJECTORS for gamma in GAMMAS)
+# Ordered (projector, current) rows; the vector basis retains its Q200 phases.
+GPD_CHANNELS = {
+    "unpolarized": CHANNELS,
+    "helicity": tuple((p, "gzg5") for p in PROJECTORS),
+    "transversity": tuple((p, g) for p in PROJECTORS for g in ("gzgx", "gzgy")),
+}
+GPD_OPERATORS = {"unpolarized": "gt", "helicity": "gzg5", "transversity": "gzgp"}
+GPD_COMPONENTS = {"unpolarized": ("H", "E"), "helicity": ("Htilde", "Etilde"),
+                  "transversity": ("HT", "ET", "HtildeT", "EtildeT")}
 FLAVORS: tuple[str, ...] = ("u-d", "u+d")
 DIRECTIONS: tuple[str, ...] = ("z+", "z-")
 # PT parity of A1..A8 under reversal of z.P (arXiv:2209.05373, Eq. B22).
 PT_SIGNS = np.array([1, -1, 1, -1, 1, -1, 1, -1])
-# Amplitudes with a nonzero H or E coefficient in HE.py ``standard`` (A1, A3, A4, A5, A6, A8).
-H_E_AMPLITUDES: tuple[int, ...] = (0, 2, 3, 4, 5, 7)
+# Only A1, A3 and A5 have nonzero columns in the local vector matrix.
+H_E_AMPLITUDES: tuple[int, ...] = (0, 2, 4)
 
 # Columns of the raw 3pt array: (flavor, direction) -> (real column, imaginary column).
 RAW_COLUMNS: dict[tuple[str, str], tuple[int, int]] = {
@@ -1816,7 +1825,7 @@ RAW_COLUMNS: dict[tuple[str, str], tuple[int, int]] = {
 
 # Channels multiplied by i after the ratio when ``i_phase_correction`` is enabled
 # (``oper`` in MEs.py: (re, im) -> (-im, re)); the ``phase_check`` diagnostic tests whether it is needed.
-I_PHASE_CHANNELS: frozenset[tuple[int, str]] = frozenset({(4, "g0"), (5, "g0"), (13, "g1"), (13, "g2"), (13, "g3")})
+I_PHASE_CHANNELS: frozenset[tuple[int, str]] = frozenset({(4, "gt"), (5, "gt"), (13, "gx"), (13, "gy"), (13, "gz")})
 
 ResampleMode = Literal["bootstrap", "jackknife"]
 
@@ -1878,7 +1887,7 @@ def identifiable_combinations(coefficients: np.ndarray, weights: np.ndarray) -> 
     """Test whether each observable annihilates the numerical null space of the least-squares model."""
     _, singular, vh = np.linalg.svd(coefficients, full_matrices=True)
     rank = int(np.count_nonzero(singular > singular[0] * max(coefficients.shape) * np.finfo(float).eps))
-    residual = np.linalg.norm(weights @ vh[rank:].T, axis=-1)
+    residual = np.linalg.norm(weights @ vh[rank:].conj().T, axis=-1)
     return residual <= 1e-10 * np.linalg.norm(weights, axis=-1), rank
 
 
@@ -1908,7 +1917,7 @@ def channel_coefficients(kin: dict[str, float], proj: int, gamma: str, z_lattice
     P3, Qx, Qy, Qz = kin["P3"], kin["Qx"], kin["Qy"], kin["Qz"]
     z_unit = kin["z_unit"] * float(z_lattice)
     C = np.zeros(8)
-    if proj == 13 and gamma == "g0":
+    if proj == 13 and gamma == "gt":
         C[0] = (Ef + Ei) * ((Ef + m) * (Ei + m) + P3 * (Qz - P3)) / 8 / m**3
         C[2] = (Ef - Ei) * ((Ef + m) * (Ei + m) + P3 * (Qz - P3)) / 4 / m**3
         C[3] = ((Ei - Ef) * P3 + (Ef + m) * Qz) / 4 / m * z_unit
@@ -1927,7 +1936,7 @@ def channel_coefficients(kin: dict[str, float], proj: int, gamma: str, z_lattice
             / m**3
             * z_unit
         )
-    elif proj == 4 and gamma == "g0":
+    elif proj == 4 and gamma == "gt":
         C[0] = (Ef + Ei) * P3 * Qy / 8 / m**3
         C[2] = (Ef - Ei) * P3 * Qy / 4 / m**3
         C[3] = (Ef + m) * Qy / 4 / m * z_unit
@@ -1935,7 +1944,7 @@ def channel_coefficients(kin: dict[str, float], proj: int, gamma: str, z_lattice
         C[5] = -(Ef + Ei) * ((Ef + m) ** 2 + P3 * (P3 - Qz)) * Qy / 8 / m**3 * z_unit
         C[7] = -(Ef - Ei) * ((Ef + m) ** 2 + P3 * (P3 - Qz)) * Qy / 4 / m**3 * z_unit
         C = -C
-    elif proj == 5 and gamma == "g0":
+    elif proj == 5 and gamma == "gt":
         C[0] = -(Ef + Ei) * P3 * Qx / 8 / m**3
         C[2] = -(Ef - Ei) * P3 * Qx / 4 / m**3
         C[3] = -(Ef + m) * Qx / 4 / m * z_unit
@@ -1943,8 +1952,8 @@ def channel_coefficients(kin: dict[str, float], proj: int, gamma: str, z_lattice
         C[5] = (Ef + Ei) * ((Ef + m) ** 2 + P3 * (P3 - Qz)) * Qx / 8 / m**3 * z_unit
         C[7] = (Ef - Ei) * ((Ef + m) ** 2 + P3 * (P3 - Qz)) * Qx / 4 / m**3 * z_unit
         C = -C
-    elif proj == 13 and gamma in ("g1", "g2"):
-        Qt = Qx if gamma == "g1" else Qy
+    elif proj == 13 and gamma in ("gx", "gy"):
+        Qt = Qx if gamma == "gx" else Qy
         C[0] = -Qt * ((Ef + m) * (Ei + m) + P3 * (Qz - P3)) / 8 / m**3
         C[2] = Qt * ((Ef + m) * (Ei + m) + P3 * (Qz - P3)) / 4 / m**3
         C[3] = -P3 * Qt / 4 / m * z_unit
@@ -1957,13 +1966,13 @@ def channel_coefficients(kin: dict[str, float], proj: int, gamma: str, z_lattice
             * z_unit
         )
         C[7] = -Qt * (P3 * (-((Ef - Ei) ** 2) + Qx**2 + Qy**2) + (Ef - Ei) * (Ef + m) * Qz) / 4 / m**3 * z_unit
-    elif proj == 4 and gamma == "g1":
+    elif proj == 4 and gamma == "gx":
         C[0] = -P3 * Qx * Qy / 8 / m**3
         C[2] = P3 * Qx * Qy / 4 / m**3
         C[4] = P3 * Qx * Qy / 4 / m**3
         C[5] = Qx * ((Ef + m) ** 2 + P3 * (P3 - Qz)) * Qy / 8 / m**3 * z_unit
         C[7] = -Qx * ((Ef + m) ** 2 + P3 * (P3 - Qz)) * Qy / 4 / m**3 * z_unit
-    elif proj == 5 and gamma == "g1":
+    elif proj == 5 and gamma == "gx":
         C[0] = P3 * Qx**2 / 8 / m**3
         C[2] = -P3 * Qx**2 / 4 / m**3
         C[3] = ((Ef + m) * (Ei + m) + P3 * (P3 - Qz)) / 4 / m * z_unit
@@ -1978,26 +1987,26 @@ def channel_coefficients(kin: dict[str, float], proj: int, gamma: str, z_lattice
         )
         C[5] = -((Ef + m) ** 2 + P3 * (P3 - Qz)) * Qx**2 / 8 / m**3 * z_unit
         C[7] = ((Ef + m) ** 2 + P3 * (P3 - Qz)) * Qx**2 / 4 / m**3 * z_unit
-    elif proj == 6 and gamma == "g1":
+    elif proj == 6 and gamma == "gx":
         C[3] = P3 * Qy / 4 / m * z_unit
         C[4] = (Ef + m - P3) * (Ef + m + P3) * Qy / 4 / m**3
-    elif proj == 4 and gamma == "g2":
+    elif proj == 4 and gamma == "gy":
         C[0] = -P3 * Qy**2 / 8 / m**3
         C[2] = P3 * Qy**2 / 4 / m**3
         C[3] = -((Ef + m) * (Ei + m) + P3 * (P3 - Qz)) / 4 / m * z_unit
         C[4] = (P3 * (Qy**2 - 2 * Ef * m + 2 * Ei * m) + (Ef + m - P3) * (Ef + m + P3) * Qz) / 4 / m**3
         C[5] = ((Ef + m) ** 2 + P3 * (P3 - Qz)) * Qy**2 / 8 / m**3 * z_unit
         C[7] = -((Ef + m) ** 2 + P3 * (P3 - Qz)) * Qy**2 / 4 / m**3 * z_unit
-    elif proj == 5 and gamma == "g2":
+    elif proj == 5 and gamma == "gy":
         C[0] = P3 * Qx * Qy / 8 / m**3
         C[2] = -P3 * Qx * Qy / 4 / m**3
         C[4] = -P3 * Qx * Qy / 4 / m**3
         C[5] = -Qx * ((Ef + m) ** 2 + P3 * (P3 - Qz)) * Qy / 8 / m**3 * z_unit
         C[7] = Qx * ((Ef + m) ** 2 + P3 * (P3 - Qz)) * Qy / 4 / m**3 * z_unit
-    elif proj == 6 and gamma == "g2":
+    elif proj == 6 and gamma == "gy":
         C[3] = -P3 * Qx / 4 / m * z_unit
         C[4] = -(Ef + m - P3) * (Ef + m + P3) * Qx / 4 / m**3
-    elif proj == 13 and gamma == "g3":
+    elif proj == 13 and gamma == "gz":
         common = (Ef + m) * (Ei + m) + P3 * (Qz - P3)
         shape = 3 * Qz * P3**2 - Qz**2 * P3 + 2 * Ef * (Ei - Ef) * P3 - (Ei - m) * (Ef + m) * Qz
         C[0] = (2 * P3 - Qz) * common / 8 / m**3
@@ -2007,7 +2016,7 @@ def channel_coefficients(kin: dict[str, float], proj: int, gamma: str, z_lattice
         C[5] = -(2 * P3 - Qz) * shape / 8 / m**3 * z_unit
         C[6] = shape / 4 / m * z_unit**2
         C[7] = -Qz * shape / 4 / m**3 * z_unit
-    elif proj == 4 and gamma == "g3":
+    elif proj == 4 and gamma == "gz":
         factor = (Ef + m) ** 2 + P3 * (P3 - Qz)
         C[0] = P3 * Qy * (2 * P3 - Qz) / 8 / m**3
         C[1] = -P3 * Qy / 4 / m * z_unit
@@ -2016,7 +2025,7 @@ def channel_coefficients(kin: dict[str, float], proj: int, gamma: str, z_lattice
         C[5] = -Qy * factor * (2 * P3 - Qz) / 8 / m**3 * z_unit
         C[6] = Qy * factor / 4 / m * z_unit**2
         C[7] = -Qy * factor * Qz / 4 / m**3 * z_unit
-    elif proj == 5 and gamma == "g3":
+    elif proj == 5 and gamma == "gz":
         factor = (Ef + m) ** 2 + P3 * (P3 - Qz)
         C[0] = P3 * Qx * (Qz - 2 * P3) / 8 / m**3
         C[1] = P3 * Qx / 4 / m * z_unit
@@ -2025,21 +2034,42 @@ def channel_coefficients(kin: dict[str, float], proj: int, gamma: str, z_lattice
         C[5] = Qx * factor * (2 * P3 - Qz) / 8 / m**3 * z_unit
         C[6] = -Qx * factor / 4 / m * z_unit**2
         C[7] = Qx * factor * Qz / 4 / m**3 * z_unit
-    elif (proj, gamma) in ((6, "g0"), (6, "g3")):
+    elif (proj, gamma) in ((6, "gt"), (6, "gz")):
         pass  # identically zero
     return K * C
 
 
 
 
-def coefficient_matrix(kin: dict[str, float], z_lattice: float) -> np.ndarray:
-    """Build the channel-ordered decomposition matrix at signed lattice separation."""
-    return np.stack([channel_coefficients(kin, proj, gamma, z_lattice) for proj, gamma in CHANNELS])
+def coefficient_matrix(kin: dict[str, float], z_lattice: float, polarization: str = "unpolarized") -> np.ndarray:
+    """Vector invariants or direct longitudinal axial / tensor form factors."""
+    if polarization == "unpolarized":
+        return np.stack([channel_coefficients(kin, proj, gamma, z_lattice) for proj, gamma in CHANNELS])
+
+    # Euclidean spin sums, Gamma_0=(1+g4)/4 and Gamma_k=Gamma_0 i g5 gk.
+    m, qz, pf = kin["m"], kin["Qz"], kin["P3"]
+    x, y, z = np.array([[0, 1], [1, 0]]), np.array([[0, -1j], [1j, 0]]), np.diag([1, -1])
+    gx, gy, gz = (np.kron(y, sigma) for sigma in (x, y, z))
+    identity, gt = np.eye(4), np.kron(z, np.eye(2))
+    g5 = gx @ gy @ gz @ gt
+    projectors = (identity + gt) @ np.array([identity, *(1j * g5 @ g for g in (gx, gy, gz))]) / 4
+    final = m * identity + kin["Ef"] * gt - 1j * pf * gz
+    initial = m * identity + kin["Ei"] * gt + 1j * (kin["Qx"] * gx + kin["Qy"] * gy + (qz - pf) * gz)
+    if polarization == "helicity":
+        # arXiv:2008.10573 (3); the induced pseudoscalar drops out at qz=0.
+        basis = [[gz @ g5, -0.5j * qz / m * g5][:2 if qz else 1]]
+    else:
+        # i sigma_M^{3j} = g3 gj; Pj=-Qj/2 in the asymmetric frame.
+        basis = [[gz @ g, 0.5j * (q * gz - qz * g) / m, pf * q / m**2 * identity,
+                  -1j * (q * gz / 2 + (pf - qz / 2) * g) / m]
+                 for g, q in ((gx, kin["Qx"]), (gy, kin["Qy"]))]
+    traces = np.einsum("pab,jkba->pjk", initial @ projectors @ final, basis)
+    return kin["K"] * traces.reshape(-1, traces.shape[-1]) / (4 * m**2)
 
 
 def decompose(matrix_elements: np.ndarray, coefficients: np.ndarray) -> np.ndarray:
     """Least-squares amplitudes from matrix elements with the channel axis last."""
-    coefficients = np.asarray(coefficients, dtype=float)
+    coefficients = np.asarray(coefficients)
     flat = np.asarray(matrix_elements).reshape(-1, coefficients.shape[0]).T
     amplitudes, *_ = np.linalg.lstsq(coefficients, flat, rcond=None)
     return amplitudes.T.reshape(*np.shape(matrix_elements)[:-1], coefficients.shape[1])
@@ -2054,13 +2084,13 @@ def reference_amplitude_phase(
     return np.conj(amplitudes) * phase[..., None]
 
 
-def to_reference_convention(amplitudes: np.ndarray, sink_pz: int) -> np.ndarray:
+def to_reference_convention(amplitudes: np.ndarray, sink_pz: int, signs=PT_SIGNS) -> np.ndarray:
     """Average the two z directions in the positive-sink-momentum convention."""
     plus = np.take(amplitudes, DIRECTIONS.index("z+"), axis=-3)
     minus = np.take(amplitudes, DIRECTIONS.index("z-"), axis=-3)
-    combined = 0.5 * (plus + PT_SIGNS * np.conj(minus))
+    combined = 0.5 * (plus + signs * np.conj(minus))
     if sink_pz < 0:
-        combined = PT_SIGNS * np.conj(combined)
+        combined = signs * np.conj(combined)
     return combined
 
 
@@ -2079,8 +2109,7 @@ def he_coefficients(
     arXiv:2209.05373, H = A1 + (z.Delta / z.P) A3 and
     E = -A1 - (z.Delta / z.P) A3 + 2 A5 + 2 P.z A6 + 2 Delta.z A8; at zero
     skewness H = A1 and E = -A1 + 2 A5 + 2 z P3 A6.
-    ``standard``: asymmetric-frame ``gamma0`` definition, Eqs. (46)-(47) of
-    arXiv:2209.05373.
+    ``standard``: Euclidean temporal current in the asymmetric frame (arXiv:2508.17998, Eqs. 32-33).
     """
     unit = 2 * np.pi / spatial_extent
     pfz = sink_pz * unit
@@ -2096,36 +2125,12 @@ def he_coefficients(
     ef = math.sqrt(m**2 + pfz**2)
     ei = math.sqrt(m**2 + qx**2 + qy**2 + piz**2)
     ep, em = ef + ei, ef - ei
-    p0, p3, delta3, z = ep / 2, (pfz + piz) / 2, pfz - piz, z_lattice
-    transverse_transfer_squared = qx**2 + qy**2
-    h4 = -(m**2 * em * z / (2 * p0 * p3) - m**2 * em * delta3 * z / (4 * p0 * p3**2 * (1 - xi)))
-    h6 = (
-        em**2 * z / (2 * p3)
-        - em**2 * delta3 * z / (4 * p3**2 * (1 - xi))
-        - p0 * em * delta3 * z / (2 * p3**2 * (1 - xi))
-        - transverse_transfer_squared * z / (2 * p3)
-    )
-    h8 = (
-        em**3 * z / (2 * p0 * p3)
-        - em**3 * delta3 * z / (4 * p0 * p3**2 * (1 - xi))
-        - em**2 * delta3 * z / (2 * p3**2 * (1 - xi))
-        - transverse_transfer_squared * em * z / (2 * p0 * p3)
-    )
-    e4 = -(-m**2 * em * z / (2 * p0 * p3) - (
-        m**2 * z / p3 - m**2 * em * delta3 * z / (4 * p0 * p3**2)
-    ) / (1 - xi))
-    e6 = (
-        -em**2 * z / (2 * p3)
-        - (p0 * em * z / p3 - em**2 * delta3 * z / (4 * p3**2)) / (1 - xi)
-        - (2 * z * p0**2 / p3 - p0 * em * delta3 * z / (2 * p3**2)) / (1 - xi)
-        + transverse_transfer_squared * z / (2 * p3)
-    )
-    e8 = (
-        -em**3 * z / (2 * p0 * p3)
-        - (em**2 * z / p3 - em**3 * delta3 * z / (4 * p0 * p3**2)) / (1 - xi)
-        - (2 * z * p0 * em / p3 - em**2 * delta3 * z / (2 * p3**2)) / (1 - xi)
-        + transverse_transfer_squared * em * z / (2 * p0 * p3)
-    )
-    h = np.array([1, 0, em / p0, h4, 0, h6, 0, h8])
-    e = np.array([-1, 0, -em / p0, e4, 2, e6, 0, e8])
+    # Euclidean temporal current in the asymmetric frame; z is signed.
+    ratio = 2 * em / ep
+    h4 = m**2 * em * z_lattice / (ep * pfz)
+    e4 = -2 * m**2 * ef * z_lattice / (ep * pfz)
+    h6 = (pfz - piz - ef * em / pfz) * z_lattice
+    e6 = ef * ep * z_lattice / pfz - h6
+    h = np.array([1, 0, ratio, h4, 0, h6, 0, ratio * h6])
+    e = np.array([-1, 0, -ratio, e4, 2, e6, 0, ratio * e6])
     return h, e

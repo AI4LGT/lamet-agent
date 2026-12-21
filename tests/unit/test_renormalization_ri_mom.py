@@ -267,8 +267,8 @@ def test_multidimensional_ri_mom_plot_selects_gpd_and_flavor_components(tmp_path
     assert len(curves) == 8
     assert all(len(x) == 3 and np.asarray(y).shape == (3,) for x, y, _ in curves)
     labels = [label for _, _, label in curves]
-    assert any("gpd=H" in label and "flavor=u-d" in label and "Re" in label for label in labels)
-    assert any("gpd=E" in label and "flavor=u+d" in label and "Im" in label for label in labels)
+    assert any("$H$" in label and "flavor=u-d" in label and "Re" in label for label in labels)
+    assert any("$E$" in label and "flavor=u+d" in label and "Im" in label for label in labels)
     assert layouts == [{
         "xlabel": _plotting.Z_FM_LABEL,
         "ylabel": _plotting.RENORMALIZED_MATRIX_ELEMENT_LABELS["both"],
@@ -329,5 +329,5 @@ def test_ri_mom_plot_keeps_nonzero_derived_gpd_imaginary_component(tmp_path: Pat
     _plotting.render_result(data, directory=tmp_path, stem="result")
 
     assert len(curves) == 2
-    assert [curve[2] for curve in curves] == ["gpd=H, flavor=u-d, Re", "gpd=H, flavor=u-d, Im"]
+    assert [curve[2] for curve in curves] == ["$H$, flavor=u-d, Re", "$H$, flavor=u-d, Im"]
     assert layouts[0]["ylabel"] == _plotting.RENORMALIZED_MATRIX_ELEMENT_LABELS["both"]

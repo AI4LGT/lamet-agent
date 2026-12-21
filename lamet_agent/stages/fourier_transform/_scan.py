@@ -19,7 +19,7 @@ from lamet_agent.plotting import (
     start_plot,
     vline,
 )
-from lamet_agent.stages._reporting import kinematic_series_label
+from lamet_agent.stages._reporting import GPD_LABELS, kinematic_series_label
 from lamet_agent.stages.fourier_transform.physics import scan_fourier_transform
 from lamet_agent.stages.fourier_transform._inspection import effective_zmin_fm
 
@@ -51,7 +51,6 @@ def attempt(context: ToolContext) -> dict[str, object]:
         grid = np.linspace(float(grid["start"]), float(grid["stop"]), int(grid["num"])).tolist()
     target = str(context.manifest["metadata"]["target_observable"]).lower()
     is_da = target == "da"
-    is_gpd = target == "gpd"
     da = context.params if is_da else None
     if target == "tmdwf":
         if context.params.get("tmdwf_profile") != "pion_da_components":
@@ -59,7 +58,6 @@ def attempt(context: ToolContext) -> dict[str, object]:
         # Each prepared input is a real even midpoint amplitude rotated to the
         # endpoint convention. The native DA equations apply to that projection.
         da = {"phase_transfer_da": False, "psi1_flavor_class": "light", "psi2_flavor_class": "light"}
-    requested_grid = list(grid)
     result = scan_fourier_transform(
         source,
         grid,
@@ -77,8 +75,6 @@ def attempt(context: ToolContext) -> dict[str, object]:
         phase_transfer_da=da["phase_transfer_da"] if da is not None else False,
         psi1_flavor_class=da["psi1_flavor_class"] if da is not None else "heavy",
         psi2_flavor_class=da["psi2_flavor_class"] if da is not None else "heavy",
-        gpd_projection_grid=requested_grid if is_gpd else None,
-        gpd_polarization=str(source.attrs.get("polarization", "unpolarized")) if is_gpd else None,
         workers=context.workers,
         show_progress=bool(context.state.get("show_job_progress", False)),
         _parallel=context._parallel,
@@ -269,19 +265,10 @@ def publish(context: ToolContext, result: dict[str, object]) -> dict[str, object
         spacing_fm=getattr(source.ensemble, "a_s", None),
         fallback=context.job_id,
     )
-    gpd_component = output.attrs.get("gpd_component")
-    gpd_flavor = output.attrs.get("gpd_flavor")
-    gpd_ylabel = (
-        rf"$\widetilde {gpd_component}^{{{gpd_flavor}}}(x)$"
-        if gpd_component is not None and gpd_flavor is not None
-        else rf"$\widetilde {gpd_component}(x)$"
-        if gpd_component is not None
-        else r"$\widetilde H_\pi(x)$"
-        if str(output.attrs.get("hadron", "")).lower() in {"pion", "pi"}
-        else "quasi GPD"
-    )
-    channel_label = str(context.state.get("fourier_channel_label", ""))
-    plot_title = ", ".join(value for value in (kinematic_label, channel_label) if value)
+    channel = output.attrs.get("gpd_component")
+    flavor = output.attrs.get("gpd_flavor")
+    gpd_ylabel = "quasi-GPD" if channel else r"$\widetilde H_\pi(x)$"
+    plot_title = ", ".join(str(v) for v in (kinematic_label, GPD_LABELS.get(channel, channel), flavor) if v)
     if output.attrs["output_component"] == "re":
         source_label = {
             "re": r"from $\mathrm{Re}\,h$",

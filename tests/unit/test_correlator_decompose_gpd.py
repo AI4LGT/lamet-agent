@@ -15,8 +15,8 @@ from lamet_agent.stages.correlator_analysis import physics
 def test_gpd_i_phase_correction_uses_projector_convention() -> None:
     values = np.ones((1, len(physics.CHANNELS)), dtype=complex) * (1 + 2j)
     phased = physics.apply_i_phase(values, channel_axis=1)
-    assert phased[0, physics.CHANNELS.index((4, "g0"))] == -2 + 1j
-    assert phased[0, physics.CHANNELS.index((13, "g0"))] == 1 + 2j
+    assert phased[0, physics.CHANNELS.index((4, "gt"))] == -2 + 1j
+    assert phased[0, physics.CHANNELS.index((13, "gt"))] == 1 + 2j
 
 
 def test_gpd_input_preserves_multiple_source_sink_separations():
@@ -218,8 +218,8 @@ def test_gpd_fit_reports_keep_sample_quality_for_each_lane(tmp_path):
     from lamet_agent.stages.correlator_analysis._diagnostics import write_fit_artifacts
     from lamet_agent.stages.correlator_analysis.reporting import write_stage_report
 
-    lane_a = "case=1, projector=13, gamma=g0, u-d, z+"
-    lane_b = "case=1, projector=13, gamma=g0, u-d, z-"
+    lane_a = "case=1, projector=13, gamma=gt, u-d, z+"
+    lane_b = "case=1, projector=13, gamma=gt, u-d, z-"
     fits = [
         {
             "gpd_lane": lane, "z": 0.0, "Q": q, "chi2_dof": chi2_dof,
@@ -291,7 +291,7 @@ def test_gpd_channel_coefficients_follow_linear_and_quadratic_z_factors():
     shape = 3 * qz * p3**2 - qz**2 * p3 + 2 * ef * (ei - ef) * p3 - (ei - mass) * (ef + mass) * qz
     z_unit = 0.093 / physics.HBAR_C_GEV_FM
     for z_lattice in (0.0, 1.0, 2.0, 8.0, -2.0):
-        channel = physics.coefficient_matrix(kin, z_lattice)[physics.CHANNELS.index((13, "g3"))]
+        channel = physics.coefficient_matrix(kin, z_lattice)[physics.CHANNELS.index((13, "gz"))]
         np.testing.assert_allclose(channel[1], kin["K"] * (-common / (4 * mass) * z_lattice * z_unit))
         np.testing.assert_allclose(channel[6], kin["K"] * (shape / (4 * mass) * (z_lattice * z_unit) ** 2))
 
@@ -300,8 +300,8 @@ def test_gpd_signed_directions_flip_odd_z_coefficients_only():
     kin = physics.kinematics_gev(
         (2, 0, 3), 3, lattice_spacing_fm=0.093, spatial_extent=32, nucleon_mass_lattice=0.5461241982
     )
-    positive = physics.coefficient_matrix(kin, 4.0)[physics.CHANNELS.index((13, "g3"))]
-    negative = physics.coefficient_matrix(kin, -4.0)[physics.CHANNELS.index((13, "g3"))]
+    positive = physics.coefficient_matrix(kin, 4.0)[physics.CHANNELS.index((13, "gz"))]
+    negative = physics.coefficient_matrix(kin, -4.0)[physics.CHANNELS.index((13, "gz"))]
     np.testing.assert_allclose(positive[[0, 2, 4, 6]], negative[[0, 2, 4, 6]])
     np.testing.assert_allclose(positive[[1, 5, 7]], -negative[[1, 5, 7]])
 
@@ -363,12 +363,8 @@ def test_gpd_he_projection_coordinates_match_lorentz_invariant_and_standard_form
     extent, mass = 32, 0.5461241982
     unit = 2 * np.pi / extent
     pi_z, pf_z = source[2] * unit, sink_pz * unit
-    qx, qy = -source[0] * unit, -source[1] * unit
-    ef = np.sqrt(mass**2 + pf_z**2)
-    ei = np.sqrt(mass**2 + qx**2 + qy**2 + pi_z**2)
-    ep, em, delta3 = ef + ei, ef - ei, pf_z - pi_z
-    p0, p3 = ep / 2, (pf_z + pi_z) / 2
-    skew_factor = 1 + delta3 / (2 * p3)
+    kin = physics.kinematics_gev(source, sink_pz, lattice_spacing_fm=0.093,
+                                 spatial_extent=extent, nucleon_mass_lattice=mass)
     for z_lattice in (0.0, 1.0, 2.0, 8.0):
         h_li, e_li = physics.he_coefficients(
             source, sink_pz, z_lattice=z_lattice, spatial_extent=extent,
@@ -382,42 +378,11 @@ def test_gpd_he_projection_coordinates_match_lorentz_invariant_and_standard_form
             source, sink_pz, z_lattice=z_lattice, spatial_extent=extent,
             nucleon_mass_lattice=mass, definition="standard",
         )
-        dperp2 = qx**2 + qy**2
-        expected_h4 = -(
-            mass**2 * em * z_lattice / (2 * p0 * p3)
-            - mass**2 * em * delta3 * z_lattice / (4 * p0 * p3**2 * skew_factor)
+        # The two standard form factors must reproduce every projected temporal current.
+        gt = physics.coefficient_matrix(kin, z_lattice)[::len(physics.GAMMAS)]
+        np.testing.assert_allclose(
+            np.outer(gt[:, 0], h) + np.outer(gt[:, 4], (h + e) / 2), gt, atol=1e-13
         )
-        expected_h6 = (
-            em**2 * z_lattice / (2 * p3)
-            - em**2 * delta3 * z_lattice / (4 * p3**2 * skew_factor)
-            - p0 * em * delta3 * z_lattice / (2 * p3**2 * skew_factor)
-            - dperp2 * z_lattice / (2 * p3)
-        )
-        expected_h8 = (
-            em**3 * z_lattice / (2 * p0 * p3)
-            - em**3 * delta3 * z_lattice / (4 * p0 * p3**2 * skew_factor)
-            - em**2 * delta3 * z_lattice / (2 * p3**2 * skew_factor)
-            - dperp2 * em * z_lattice / (2 * p0 * p3)
-        )
-        expected_e4 = -(
-            -mass**2 * em * z_lattice / (2 * p0 * p3)
-            - (mass**2 * z_lattice / p3 - mass**2 * em * delta3 * z_lattice / (4 * p0 * p3**2))
-            / skew_factor
-        )
-        expected_e6 = (
-            -em**2 * z_lattice / (2 * p3)
-            - (p0 * em * z_lattice / p3 - em**2 * delta3 * z_lattice / (4 * p3**2)) / skew_factor
-            - (2 * z_lattice * p0**2 / p3 - p0 * em * delta3 * z_lattice / (2 * p3**2)) / skew_factor
-            + dperp2 * z_lattice / (2 * p3)
-        )
-        expected_e8 = (
-            -em**3 * z_lattice / (2 * p0 * p3)
-            - (em**2 * z_lattice / p3 - em**3 * delta3 * z_lattice / (4 * p0 * p3**2)) / skew_factor
-            - (2 * z_lattice * p0 * em / p3 - em**2 * delta3 * z_lattice / (2 * p3**2)) / skew_factor
-            + dperp2 * em * z_lattice / (2 * p0 * p3)
-        )
-        np.testing.assert_allclose(h, [1, 0, em / p0, expected_h4, 0, expected_h6, 0, expected_h8])
-        np.testing.assert_allclose(e, [-1, 0, -em / p0, expected_e4, 2, expected_e6, 0, expected_e8])
 
 
 def test_gpd_candidate_selection_aggregates_quality_across_lanes(monkeypatch) -> None:

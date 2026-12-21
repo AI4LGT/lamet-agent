@@ -252,8 +252,8 @@ def test_correlator_gpd_report_uses_physical_z_coordinate(tmp_path: Path) -> Non
 
     assert "3 points from $z=0$ to $z=0.2$" in text
     overview_svg = (stage / "plots" / "correlator_overview_real.svg").read_text(encoding="utf-8")
-    assert "GPD H/E" in overview_svg
-    assert "bare GPD H/E" not in overview_svg
+    assert "Re bare matrix element" in overview_svg
+    assert "$H$" in overview_svg and "$E$" in overview_svg
 
 
 @pytest.mark.parametrize("mode", ["original", "center_posterior"])

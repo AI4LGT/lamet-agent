@@ -29,14 +29,12 @@ def run(context: ToolContext, *, tune_z_values: list[float]) -> dict[str, object
     if settings.get("decompose_gpd") is not None:
         if any(str(value.attrs.get("gfix", "gi")).lower() != "gi" for value in three_points):
             raise ValueError("GPD H/E decomposition requires gauge-invariant correlators")
-        if any(str(value.attrs.get("polarization", "unpolarized")).lower() != "unpolarized" for value in three_points):
-            raise ValueError("GPD H/E decomposition supports only unpolarized vector inputs")
-        if any(
-            value.attrs.get("kernel_operator") is not None
-            and str(value.attrs["kernel_operator"]).lower() != "gt"
-            for value in three_points
-        ):
-            raise ValueError("GPD H/E decomposition supports only the gamma-t operator")
+        polarization = str(three_points[0].attrs.get("polarization", "unpolarized")).lower()
+        if any(str(value.attrs.get("polarization", "unpolarized")).lower() != polarization for value in three_points):
+            raise ValueError("GPD H/E decomposition requires one polarization per job")
+        if any(str(value.attrs.get("kernel_operator") or "gt").lower() != physics.GPD_OPERATORS.get(polarization)
+               for value in three_points):
+            raise ValueError("GPD H/E decomposition requires the corresponding vector, axial or tensor current")
         if (
             str(context.manifest["metadata"].get("parton", "quark")).lower() != "quark"
             or any(
@@ -51,15 +49,16 @@ def run(context: ToolContext, *, tune_z_values: list[float]) -> dict[str, object
         anchor_source, anchor_sink = (
             tuple(json.loads(anchor_records[0].attrs[key])) for key in ("source_momentum", "sink_momentum")
         )
-        if anchor_source[2] != anchor_sink[2] or anchor_sink[2] <= 0:
-            raise ValueError("Q200 GPD decomposition requires the validated positive-boost xi=0 kinematics")
+        if anchor_sink[2] <= 0 or anchor_source[2] + anchor_sink[2] <= 0:
+            raise ValueError("Q200 GPD decomposition requires positive reference sink and average longitudinal momenta")
         for case in cases:
             records = [value for value in three_points if int(value.attrs["gpd_case"]) == case]
             template = records[0]
             source, sink = (tuple(json.loads(template.attrs[key])) for key in ("source_momentum", "sink_momentum"))
-            if (sink[:2] != (0, 0) or source[2] != sink[2] or abs(sink[2]) != anchor_sink[2]
+            if (sink[:2] != (0, 0) or abs(sink[2]) != anchor_sink[2]
+                    or source[2] * anchor_sink[2] != sink[2] * anchor_source[2]
                     or sum(value * value for value in source[:2]) != sum(value * value for value in anchor_source[:2])):
-                raise ValueError(f"case {case} is outside the validated Q200 xi=0 asymmetric-frame orbit")
+                raise ValueError(f"case {case} is outside the validated Q200 or nonzero-skewness asymmetric-frame orbit")
             initial, final = gpd_two_points(two_points, case, source, sink)
             z_coords = list(template.coords["z"])
             for (channel, flavor, direction), three in gpd_three_points(records, z_coords).items():

@@ -25,6 +25,13 @@ class StageReportRecord:
     artifact_directory: Path
 
 
+GPD_LABELS = {
+    "H": "$H$", "E": "$E$",
+    "Htilde": r"$\widetilde H$", "Etilde": r"$\widetilde E$",
+    "HT": r"$H_T$", "ET": r"$E_T$", "HtildeT": r"$\widetilde H_T$", "EtildeT": r"$\widetilde E_T$",
+}
+
+
 def format_value(value: Any) -> str:
     """Format compact scalar or structured report values deterministically."""
     if value is None:
@@ -56,6 +63,8 @@ def kinematic_series_label(
     target = str(attrs.get("target_observable", attrs.get("observable", ""))).lower()
     is_gpd = target == "gpd"
     if is_gpd:
+        if spacing_label and spacing != round(spacing, 2):
+            spacing_label = rf", $a={spacing:.4g}\,\mathrm{{fm}}$"
         xi = attrs.get("xi")
         if not isinstance(xi, Real) or isinstance(xi, bool) or not math.isfinite(float(xi)):
             if attrs.get("momentum_gev") == 0.0 and attrs.get("t_gev2") == 0.0:
@@ -67,7 +76,10 @@ def kinematic_series_label(
         if not isinstance(t_value, Real) or isinstance(t_value, bool) or not math.isfinite(float(t_value)):
             return fallback
         q2 = 0.0 if float(t_value) == 0.0 else -float(t_value)
-        return rf"$Q^2={q2:.2f}\,\mathrm{{GeV}}^2$, $\xi={float(xi):.2f}${spacing_label}"
+        skew = (rf"$|\xi|={abs(xi):.2f}$, paired average" if attrs.get("signed_z_completion") == "gpd_midpoint_average"
+                else rf"$\xi={float(xi):.2f}$")
+        transfer = f"{q2:.3g}" if 0 < abs(q2) < 0.1 else f"{q2:.2f}"
+        return rf"$Q^2={transfer}\,\mathrm{{GeV}}^2$, {skew}{spacing_label}"
     momentum = attrs.get("momentum_gev")
     if isinstance(momentum, Real) and not isinstance(momentum, bool) and math.isfinite(float(momentum)):
         symbol = r"P_z" if attrs.get("longitudinal_direction") is not None else "P"
@@ -253,17 +265,18 @@ def stage_overlay_lines(
         for plot_suffix, q2_label, group_index, group, group_count in plot_groups:
             start_plot()
             series_index = 0
+            title = None
             for record in group:
                 channel_dims = [dim for dim in record.output.dims if dim != coordinate]
                 channel_indices = np.ndindex(tuple(len(record.output.coords[dim]) for dim in channel_dims))
                 for channel_index in channel_indices:
                     channel = record.output
-                    channel_label = ", ".join(
-                        f"{dim}={record.output.coords[dim][index]}"
-                        for dim, index in zip(channel_dims, channel_index)
-                    )
+                    labels = []
                     for dim, index in zip(channel_dims, channel_index):
-                        channel = channel.at(dim, record.output.coords[dim][index])
+                        value = record.output.coords[dim][index]
+                        labels.append(GPD_LABELS.get(value, f"gpd={value}") if dim == "gpd" else f"{dim}={value}")
+                        channel = channel.at(dim, value)
+                    channel_label = ", ".join(labels)
                     data = getattr(channel, component) if np.iscomplexobj(channel.values) else channel
                     mode = str(data.attrs.get("sample_error_mode", "covariance"))
                     average = data.average(mode)
@@ -284,7 +297,9 @@ def stage_overlay_lines(
                         )
                     if show_boost and record.job_id in gpd_boosts and gpd_boosts[record.job_id] != 0.0:
                         label += rf", $P_z={gpd_boosts[record.job_id]:.2f}\,\mathrm{{GeV}}$"
-                    if channel_label:
+                    if "gpd" in channel_dims and len(group) == 1:
+                        title, label = label, channel_label
+                    elif channel_label:
                         label = f"{label}, {channel_label}"
                     for segment_index, indices in enumerate(segments):
                         draw(x[indices], average[indices], color=series_color(series_index),
@@ -295,6 +310,7 @@ def stage_overlay_lines(
                 ylabel=axis_ylabel,
                 legend=True,
                 legend_below=legend_below,
+                title=title,
             )
             if group_count == 1:
                 plot_stem = f"{stem}{plot_suffix}{suffix_name}"

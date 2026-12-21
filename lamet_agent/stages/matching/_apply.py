@@ -10,7 +10,7 @@ import numpy as np
 
 from lamet_agent.agent import ToolContext
 from lamet_agent.data import EnsembleData
-from lamet_agent.stages._reporting import grid_segments, kinematic_series_label
+from lamet_agent.stages._reporting import GPD_LABELS, grid_segments, kinematic_series_label
 from lamet_agent.plotting import (
     configure_plot,
     errorband,
@@ -222,9 +222,11 @@ def write_result_plot(
             components = [(index, average[index]) for index in np.ndindex(average.shape[:-1])]
         non_x_dims = [dim for dim in values.dims if dim != "x"]
         for index, component in components:
-            suffix = ", ".join(
-                f"{dim}={values.coords[dim][coordinate_index]}" for dim, coordinate_index in zip(non_x_dims, index)
-            )
+            labels = []
+            for dim, i in zip(non_x_dims, index):
+                value = values.coords[dim][i]
+                labels.append(GPD_LABELS.get(value, f"gpd={value}") if dim == "gpd" else f"{dim}={value}")
+            suffix = ", ".join(labels)
             component_label = f"{label}, {suffix}" if suffix else label
             color = series_color(plot_series_index)
             plot_series_index += 1

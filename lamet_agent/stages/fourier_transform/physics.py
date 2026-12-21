@@ -1203,7 +1203,11 @@ def _project_xspace_output(data: EnsembleData, *, source_component: str, output_
 def _gpd_output_component(data: EnsembleData, sector: str) -> str:
     if data.attrs.get("gpd_completion_mode") == "paired_flow":
         return "both"
-    if data.attrs.get("gpd_completion_mode") == "measured_signed_z" and str(sector).lower() == "full":
+    if str(sector).lower() == "full" and (
+        data.attrs.get("gpd_completion_mode") == "measured_signed_z"
+        or (data.attrs.get("hadron") == "pion" and data.attrs.get("phase_transfer_gpd") == "mid_at_0"
+            and data.attrs.get("delta_momentum_gev"))
+    ):
         return "both"
     return "re"
 
@@ -1220,8 +1224,6 @@ def scan_fourier_transform(
     phase_transfer_da: bool = False,
     psi1_flavor_class: str = "heavy",
     psi2_flavor_class: str = "heavy",
-    gpd_projection_grid: list[float] | None = None,
-    gpd_polarization: str | None = None,
     workers: int = 1,
     show_progress: bool = False,
     _parallel: _ParallelPool | None = None,
@@ -1286,13 +1288,15 @@ def scan_fourier_transform(
     ):
         raise ValueError("Fourier scan requires finite positive momentum_gev")
     hadron = str(data.attrs.get("hadron", ""))
+    polarization = str(data.attrs.get("polarization", "")).lower()
+    sector = str(scan["sector"]).lower()
     tail_observable = observable
     xi = data.attrs.get("xi")
     if (
         observable == "GPD"
         and hadron.lower() == "pion"
-        and (gpd_polarization or data.attrs.get("polarization")) == "unpolarized"
-        and str(scan["sector"]).lower() == "valence"
+        and polarization == "unpolarized"
+        and sector == "valence"
         and source_component == "re"
         and isinstance(xi, (int, float))
         and not isinstance(xi, bool)
@@ -1305,14 +1309,17 @@ def scan_fourier_transform(
         # form with t-dependent fitted amplitudes and phase.
         tail_observable = "PDF"
         tail_family = "pion_gpd_zero_skewness_valence"
+    elif (observable == "GPD" and hadron.lower() in _NUCLEON_HADRONS
+          and sector == "full" and data.attrs.get("delta_momentum_gev") == 0):
+        # The two nucleon endpoints coincide: fit one complex amplitude per order.
+        tail_observable = "PDF"
+        tail_family = "nucleon_gpd_zero_skewness"
     else:
-        tail_family = _tail_family(observable, hadron, str(scan["sector"]), psi1_flavor_class, psi2_flavor_class)
-    requested_gpd_grid = None if gpd_projection_grid is None else np.asarray(gpd_projection_grid, dtype=float)
-    if observable == "GPD" and requested_gpd_grid is not None:
-        if requested_gpd_grid.ndim != 1 or requested_gpd_grid.size == 0 or np.any(~np.isfinite(requested_gpd_grid)):
-            raise ValueError("gpd_projection_grid must be a nonempty finite one-dimensional grid")
-        if str(scan["sector"]).lower() != "full":
-            x_grid = np.sort(np.unique(np.concatenate([requested_gpd_grid, -requested_gpd_grid]))).tolist()
+        tail_family = _tail_family(observable, hadron, sector, psi1_flavor_class, psi2_flavor_class)
+    project_gpd = observable == "GPD" and sector != "full"
+    if project_gpd:
+        requested_gpd_grid = np.asarray(x_grid, dtype=float)
+        x_grid = np.unique(np.r_[requested_gpd_grid, -requested_gpd_grid]).tolist()
     if observable == "DA" and phase_transfer_da:
         z = np.asarray(data.coords["z"], dtype=float)
         phase = np.exp(0.5j * z * float(momentum) / HBAR_C_GEV_FM)[None, :]
@@ -1473,7 +1480,7 @@ def scan_fourier_transform(
                 hadron=hadron,
             )
             if tail_observable != observable:
-                extended.attrs["tail_family"] = tail_family
+                extended.array.attrs["tail_family"] = tail_family
             projected_values = (
                 np.real(extended.values)
                 if source_component == "re"
@@ -1539,23 +1546,19 @@ def scan_fourier_transform(
             parallel.close()
     if not candidates:
         raise ValueError("the selected Fourier range produces no model candidates")
-    if observable == "GPD" and requested_gpd_grid is not None and str(scan["sector"]).lower() != "full":
+    if project_gpd:
         evaluated_grid = np.asarray(x_grid, dtype=float)
         direct = np.asarray([int(np.argmin(np.abs(evaluated_grid - value))) for value in requested_gpd_grid])
         reflected = np.asarray([int(np.argmin(np.abs(evaluated_grid + value))) for value in requested_gpd_grid])
-        polarization = str(gpd_polarization or data.attrs.get("polarization", "unpolarized")).lower()
         sea_sign = 1.0 if polarization == "helicity" else -1.0
-        sector = str(scan["sector"]).lower()
         for candidate in candidates:
             full = np.asarray(candidate["data"].values)
             if sector == "sea":
                 projected = sea_sign * full[:, reflected]
             elif sector == "valence":
                 projected = full[:, direct] - sea_sign * full[:, reflected]
-            elif sector == "singlet":
-                projected = full[:, direct] + sea_sign * full[:, reflected]
             else:
-                projected = full[:, direct]
+                projected = full[:, direct] + sea_sign * full[:, reflected]
             candidate["data"] = EnsembleData(
                 candidate["data"].ensemble,
                 candidate["data"].resample,
@@ -1592,11 +1595,7 @@ def scan_fourier_transform(
             "power_coordinate_unit": "fm",
             "cg_power_applied": str(selected_model_id == "cg_nla").lower(),
             "coord_unit": "dimensionless",
-            "gpd_projection_mode": (
-                "post_ft_signed_y"
-                if observable == "GPD" and requested_gpd_grid is not None and str(scan["sector"]).lower() != "full"
-                else "full_complex"
-            ),
+            "gpd_projection_mode": "post_ft_signed_y" if project_gpd else "full_complex",
         }
     )
     output = EnsembleData(

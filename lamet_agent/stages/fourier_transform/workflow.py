@@ -13,7 +13,7 @@ from lamet_agent.agent import LlmSession, ToolContext
 from lamet_agent.data import EnsembleData
 from lamet_agent.parallel import FitNumericalError
 from lamet_agent.ui import warning
-from lamet_agent.stages._reporting import kinematic_series_label
+from lamet_agent.stages._reporting import GPD_LABELS, kinematic_series_label
 from lamet_agent.stages.fourier_transform._inspection import (
     prepare,
     run as inspect,
@@ -95,7 +95,7 @@ def _run_gpd_tail_channels(context: ToolContext, source: EnsembleData) -> None:
         child = replace(
             context,
             artifact_directory=directory,
-            state={**context.state, "fourier_input": series, "fourier_channel_label": label},
+            state={**context.state, "fourier_input": series},
         )
         publish(child, attempt(child))
         outputs.append(child.output)
@@ -113,8 +113,12 @@ def _run_gpd_tail_channels(context: ToolContext, source: EnsembleData) -> None:
         raise ValueError("GPD tail channels must publish the same x grid")
     values = np.stack([item.values for item in outputs], axis=1).reshape(source.n_sample, *channel_shape, len(x))
     attrs = dict(first.attrs)
-    if any(item.attrs.get("selected_range") != attrs.get("selected_range") for item in outputs):
-        attrs.pop("selected_range", None)
+    for dim, key in (("gpd", "gpd_component"), ("flavor", "gpd_flavor")):
+        if dim in channel_dims:
+            attrs.pop(key, None)
+    for key in ("selected_range", "selected_models", "model_weights"):
+        if any(item.attrs.get(key) != attrs.get(key) for item in outputs):
+            attrs.pop(key, None)
     output = EnsembleData(
         first.ensemble, first.resample, list(values), [*channel_dims, "x"],
         {**{dim: source.coords[dim] for dim in channel_dims}, "x": x}, attrs=attrs, name=first.name,
@@ -192,31 +196,31 @@ def run(context: ToolContext, session: LlmSession) -> None:
         }.get(str(output.attrs.get("source_component", "both")), "from matrix element")
         start_plot()
         for series_index, index in enumerate(np.ndindex(plot_values.shape[:-1])):
-            channel_label = ", ".join(
-                f"{dimension}={output.coords[dimension][coordinate_index]}"
-                for dimension, coordinate_index in zip(plot_dimensions, index)
-            )
-            label = ", ".join(
-                value for value in (
-                    "BG", source_label, channel_label,
-                    kinematic_label if not (is_gpd and plot_dimensions) else "",
-                )
-                if value
-            )
-            errorband(
-                output.coords["x"],
-                plot_values[index],
-                color=series_color(series_index),
-                label=label,
-            )
+            channels = {dim: output.coords[dim][i] for dim, i in zip(plot_dimensions, index)}
+            if is_gpd:
+                channels.setdefault("gpd", output.attrs.get("gpd_component"))
+                channels.setdefault("flavor", output.attrs.get("gpd_flavor"))
+            labels = [
+                GPD_LABELS.get(value, f"gpd={value}") if dim == "gpd" else f"{dim}={value}"
+                for dim, value in channels.items() if value is not None
+            ]
+            if not is_gpd or np.prod(plot_values.shape[:-1]) == 1:
+                labels = ["BG", source_label, *labels]
+            if not is_gpd:
+                labels.append(kinematic_label)
+            x = np.asarray(output.coords["x"])
+            for side in (x < 0, x >= 0):
+                if side.any():
+                    errorband(x[side], plot_values[index][side], color=series_color(series_index),
+                              label=", ".join(labels) if side[0] else None)
         configure_plot(
             xlabel=r"$x$",
             ylabel=(
                 "quasi-GPD" if is_gpd else r"$\widetilde q_{\mathrm{BG}}(x)$"
             ),
             legend=True,
-            legend_below=bool(plot_dimensions),
-            title=kinematic_label if plot_dimensions else None,
+            legend_below=is_gpd or bool(plot_dimensions),
+            title=kinematic_label if is_gpd or plot_dimensions else None,
         )
         save_figure(directory / "plots" / "output_xdep.pdf")
         context.finish(

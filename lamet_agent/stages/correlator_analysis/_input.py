@@ -5,7 +5,8 @@ A dataset path may contain coordinate placeholders such as ``{tsep}`` and
 loader never guesses axes from shapes. For ``lsqfit`` with ``decompose_gpd``,
 raw three-point records use dimensions ``configuration,tau,z,packed_component``
 with ``packed_component=[0,1,2,3,4,5,6,7]`` and selectors ``gpd_case``,
-``projector``, ``gamma``, and ``stout``. Standard two-point records have equal
+``projector``, ``gamma``, and ``stout``. The GPD polarization fixes the kernel
+operator; gamma labels the actual current in each projection. Standard two-point records have equal
 source and sink momenta. All selected records share one ``resample_group``;
 optional real ``configuration_ids`` identify and align raw configuration rows.
 ``configuration_ids_from`` can point to an ordered JSON list in local metadata.
@@ -23,6 +24,12 @@ from typing import Any
 import numpy as np
 
 from lamet_agent.data import EnsembleData, EnsembleInfo
+from lamet_agent.stages.correlator_analysis.physics import GPD_OPERATORS
+
+
+_GPD_GAMMA_ALIASES = {
+    "g0": "gt", "g1": "gx", "g2": "gy", "g3": "gz", "g3g5": "gzg5", "s31": "gzgx", "s32": "gzgy",
+}
 
 
 def _c32p23_input_transform(values, record, ensemble):
@@ -309,6 +316,15 @@ def load_descriptor(path: Path, *, selected_ids: set[str] | None = None) -> dict
             raise ValueError("two-point correlators must have current=null")
         if record["correlator_type"] != "two_point" and not isinstance(record["current"], dict):
             raise ValueError("three-point and qDA correlators require a current object")
+        selectors = record["selectors"]
+        if record["correlator_type"] == "three_point" and "gpd_case" in selectors:
+            if record["current"].get("kernel_operator") is None:
+                polarization = str(selectors.get("polarization", "unpolarized")).lower()
+                record["current"]["kernel_operator"] = GPD_OPERATORS.get(polarization)
+            for key in ("gamma", "current_operator"):
+                if selectors.get(key) is not None:
+                    gamma = str(selectors[key]).lower()
+                    selectors[key] = _GPD_GAMMA_ALIASES.get(gamma, gamma)
         if isinstance(record["current"], dict) and set(record["current"]) != {
             "kernel_operator",
             "parton",

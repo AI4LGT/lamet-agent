@@ -246,11 +246,14 @@ def test_gpd_bg_plot_uses_shared_kinematic_label(tmp_path, monkeypatch, final_mo
     assert captured["data"].attrs["Pz_gev"] == pytest.approx(pz)
     assert captured["data"].attrs["xi"] == pytest.approx(xi)
     assert captured["data"].attrs["t_gev2"] == t_gev2
-    assert len(curves) == 1 and "BG" in curves[0][1] and "Re" in curves[0][1] and "Im" in curves[0][1]
+    assert len(curves) == 2 and curves[1][1] is None
+    np.testing.assert_array_equal(curves[0][0], [-0.2])
+    np.testing.assert_array_equal(curves[1][0], [0.0, 0.2])
+    assert "BG" in curves[0][1] and "Re" in curves[0][1] and "Im" in curves[0][1]
     assert layouts == [{
         "xlabel": r"$x$",
         "ylabel": "quasi-GPD",
         "legend": True,
         "legend_below": True,
-        "title": rf"$Q^2={(-t_gev2 or 0.0):.2f}\,\mathrm{{GeV}}^2$, $\xi={xi:.2f}$, $a=0.10\,\mathrm{{fm}}$",
+        "title": rf"$Q^2={format(-t_gev2, '.3g') if t_gev2 else '0.00'}\,\mathrm{{GeV}}^2$, $\xi={xi:.2f}$, $a=0.10\,\mathrm{{fm}}$",
     }]
