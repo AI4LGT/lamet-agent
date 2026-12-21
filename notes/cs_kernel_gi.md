@@ -2,6 +2,22 @@
 
 **Inputs:** nonlocal and local two-point correlators at several $P^z$, rectangular Wilson loops, and the perturbative hard kernel $H$.
 
+## How the CS kernel recipe builds a run
+
+In [the CS kernel example](../examples/cs_kernel.json), `native_template` supplies
+the run metadata, correlator fit defaults, Wilson-loop fit and application
+settings, and Fourier defaults. When given a JSON file path, the builder
+resolves it relative to the recipe.
+
+For each requested transverse separation, the [CS kernel builder](../lamet_agent/cs_kernel.py)
+creates one Wilson-loop fit and reuses it across momenta. It builds the
+correlator, renormalization, and Fourier jobs once per distinct momentum at
+that separation, then adds a soft-analysis job for each requested momentum
+pair. For example, pairs `[[4, 5], [4, 6]]` share the same result at momentum 4.
+
+This expansion is specific to `analysis="CS_kernel"`. Ordinary stage manifests
+declare their jobs directly and can share settings through stage defaults.
+
 ## 1. Bare matrix element: one-/two-state fit
 
 Form the correlator ratio $R(t)=C_2^{\mathrm{nonlocal}}(t)/C_2^{\mathrm{local}}(t)$ and fit it using
